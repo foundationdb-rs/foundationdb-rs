@@ -14,3 +14,25 @@ jobs:
       - run: nix flake check
       - name: Building crate with Nix
         run: nix develop -c cargo build -p bindingtester
+
+  # Apple Silicon: the devShell ships a native fdbserver (from Apple's arm64
+  # installer), so run a few integration tests against it, no container.
+  macos:
+    runs-on: macos-latest
+    env:
+      FDB_CLUSTER_FILE: ${{ github.workspace }}/target/fdb/fdb.cluster
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32
+      - run: nix flake check
+      - name: Start a native fdbserver
+        run: |
+          fdb="$GITHUB_WORKSPACE/target/fdb"
+          mkdir -p "$fdb/data" "$fdb/logs"
+          echo "test:test@127.0.0.1:4500" > "$FDB_CLUSTER_FILE"
+          fdbserver="$(nix develop -c which fdbserver)"
+          nohup "$fdbserver" -p 127.0.0.1:4500 -C "$FDB_CLUSTER_FILE" -d "$fdb/data" -L "$fdb/logs" > "$fdb/fdbserver.out" 2>&1 &
+          nix develop -c fdbcli --exec "configure new single memory" --timeout 60
+          nix develop -c fdbcli --exec "status minimal" --timeout 60
+      - name: Run integration tests against it
+        run: nix develop -c cargo test-fdb-latest --test get --test atomic --test range
