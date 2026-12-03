@@ -86,7 +86,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Install Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@v32
 
       - name: Run leader election simulation (${{ matrix.iterations }} iterations)
         run: nix develop -c ./scripts/run_leader_election_simulation.sh ${{ matrix.iterations }}
