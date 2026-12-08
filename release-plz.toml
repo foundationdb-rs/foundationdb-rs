@@ -101,6 +101,8 @@ changelog_update = false
 name = "foundationdb-simulation-tracing"
 # Keep the "Latest" GitHub release badge on the main foundationdb crate.
 git_release_latest = false
+# foundationdb-sys and foundationdb-gen need exactly one fdb-X_Y feature to build.
+publish_features = ["embedded-fdb-include", "fdb-7_4"]
 # cargo-semver-checks enables every feature at once, and the fdb-X_Y features are
 # mutually exclusive, so the check cannot build this crate. Breaking changes are
 # flagged by `!` commits instead.
