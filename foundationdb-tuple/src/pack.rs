@@ -544,14 +544,15 @@ macro_rules! impl_fx {
     };
 }
 
-//impl_ux!(u8);
+// `u8` is intentionally not implemented: `Vec<u8>`/`&[u8]` pack as byte strings, and a
+// `u8: TuplePack` impl would conflict with the generic `Vec<T>`/`&[T]` nested-tuple impls.
 impl_ux!(u16);
 impl_ux!(u32);
 impl_ux!(u64);
 impl_ux!(u128, MAX_SZ);
 impl_ux!(usize);
 
-//impl_ix!(i8, u8);
+impl_ix!(i8, u8);
 impl_ix!(i16, u16);
 impl_ix!(i32, u32);
 impl_ix!(i64, u64);

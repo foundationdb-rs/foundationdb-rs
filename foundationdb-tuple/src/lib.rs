@@ -419,6 +419,52 @@ mod tests {
     }
 
     #[test]
+    fn test_i8() {
+        // Spec boundaries: i8 shares the single tuple Integer encoding.
+        test_serde(i8::MIN, &[0x13, 0x7f]);
+        test_serde(-1i8, &[0x13, 0xfe]);
+        test_serde(0i8, &[INTZERO]);
+        test_serde(1i8, &[0x15, 0x01]);
+        test_serde(i8::MAX, &[0x15, 0x7f]);
+        test_serde((-5i8, 7i8), &[0x13, 0xfa, 0x15, 0x07]);
+        test_serde(vec![i8::MIN, 0, i8::MAX], &[0x13, 0x7f, 0x14, 0x15, 0x7f]);
+
+        let all: Vec<i8> = (i8::MIN..=i8::MAX).collect();
+        for &v in &all {
+            // Same bytes as any wider integer type, and round-trips.
+            assert_eq!(pack(&v), pack(&(v as i64)), "{v}");
+            assert_eq!(unpack::<i8>(&pack(&v)).unwrap(), v);
+            assert_eq!(unpack::<i64>(&pack(&v)).unwrap(), v as i64);
+        }
+
+        // Packed bytes sort in numeric order.
+        let packed: Vec<Vec<u8>> = all.iter().map(pack).collect();
+        assert!(packed.windows(2).all(|w| w[0] < w[1]));
+
+        // Integers outside the i8 range are rejected rather than truncated:
+        // one-byte magnitudes that overflow i8...
+        for v in [128i64, 255, -129, -255] {
+            assert!(
+                matches!(
+                    unpack::<i8>(&pack(&v)).unwrap_err(),
+                    PackError::UnsupportedIntLength
+                ),
+                "{v}"
+            );
+        }
+        // ...and wider integers, whose typecode is out of the i8 band.
+        for v in [256i64, -256, i64::MAX, i64::MIN] {
+            assert!(
+                matches!(
+                    unpack::<i8>(&pack(&v)).unwrap_err(),
+                    PackError::BadCode { .. }
+                ),
+                "{v}"
+            );
+        }
+    }
+
+    #[test]
     fn test_typecode_band_ordering() {
         // Order-preserving keys rely on packed tuples comparing byte-lexicographically
         // (Rust's `Vec<u8>` ordering). This mirrors a subspace-prefix scheme where the
