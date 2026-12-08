@@ -92,6 +92,7 @@ impl<T> From<PoisonError<T>> for HcaError {
     }
 }
 
+#[allow(deprecated)]
 impl TransactError for HcaError {
     fn try_into_fdb_error(self) -> Result<FdbError, Self> {
         match self {

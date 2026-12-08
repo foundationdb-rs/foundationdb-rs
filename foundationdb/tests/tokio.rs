@@ -57,7 +57,7 @@ async fn do_run_with_custom_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn do_transact() {
+async fn do_run_in_spawned_task() {
     let db = Arc::new(
         foundationdb::Database::new_compat(None)
             .await
@@ -74,13 +74,9 @@ async fn do_transact() {
             Ok(())
         }
 
-        adb.transact_boxed(
-            (),
-            |txn: &Transaction, ()| txnfn(txn).boxed(),
-            TransactOption::default(),
-        )
-        .await
-        .expect("failed to transact")
+        adb.run(|txn, _| async move { Ok::<_, FdbBindingError>(txnfn(&txn).await?) })
+            .await
+            .expect("failed to run")
     });
 }
 
