@@ -2,8 +2,8 @@
 <p>Safe and idempotent: calling it multiple times returns <code>Ok</code> as long as the
 (default) API version matches. Calling it is optional: creating a <a href="struct.Database.html" title="struct foundationdb::Database"><code>Database</code></a>
 initializes the client automatically. The network runs until process exit,
-where an atexit hook stops it and joins the network thread, or until an
-explicit <a href="api/fn.stop_network.html" title="fn foundationdb::api::stop_network"><code>api::stop_network</code></a> call.</p>
+where it is stopped and the network thread joined, or until an explicit
+<a href="api/fn.stop_network.html" title="fn foundationdb::api::stop_network"><code>api::stop_network</code></a> call.</p>
 <p>The returned guard is kept for backward compatibility, dropping it does
 nothing.</p>
 <div class="warning">

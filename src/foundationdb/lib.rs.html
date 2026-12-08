@@ -79,8 +79,8 @@
 <a href=#79 id=79 data-nosnippet>79</a>/// Safe and idempotent: calling it multiple times returns `Ok` as long as the
 <a href=#80 id=80 data-nosnippet>80</a>/// (default) API version matches. Calling it is optional: creating a [`Database`]
 <a href=#81 id=81 data-nosnippet>81</a>/// initializes the client automatically. The network runs until process exit,
-<a href=#82 id=82 data-nosnippet>82</a>/// where an atexit hook stops it and joins the network thread, or until an
-<a href=#83 id=83 data-nosnippet>83</a>/// explicit [`api::stop_network`] call.
+<a href=#82 id=82 data-nosnippet>82</a>/// where it is stopped and the network thread joined, or until an explicit
+<a href=#83 id=83 data-nosnippet>83</a>/// [`api::stop_network`] call.
 <a href=#84 id=84 data-nosnippet>84</a>///
 <a href=#85 id=85 data-nosnippet>85</a>/// The returned guard is kept for backward compatibility, dropping it does
 <a href=#86 id=86 data-nosnippet>86</a>/// nothing.
