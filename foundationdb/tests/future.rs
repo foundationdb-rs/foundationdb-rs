@@ -31,23 +31,20 @@ where
 }
 
 #[tokio::test]
-async fn test_future_discard() -> FdbResult<()> {
+async fn test_future_discard() -> Result<(), FdbBindingError> {
     // dropping a future while it's in the pending state should not crash
     let db = common::database().await?;
     let mut hit_pending = false;
     for _i in 0..=1000 {
         let hit_pending_step = db
-            .transact_boxed_local(
-                (),
-                |trx, ()| {
-                    AbortingFuture {
-                        inner: trx.get(b"key", false),
-                        polled: false,
-                    }
-                    .boxed_local()
-                },
-                TransactOption::default(),
-            )
+            .run(|trx, _| async move {
+                let hit_pending = AbortingFuture {
+                    inner: trx.get(b"key", false),
+                    polled: false,
+                }
+                .await?;
+                Ok::<_, FdbBindingError>(hit_pending)
+            })
             .await?;
         hit_pending = hit_pending || hit_pending_step;
     }

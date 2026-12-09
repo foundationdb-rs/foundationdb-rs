@@ -189,6 +189,46 @@ impl Database {
     /// Once [Generic Associated Types](https://github.com/rust-lang/rfcs/blob/master/text/1598-generic_associated_types.md)
     /// lands in stable rust, the returned future of f won't need to be boxed anymore, also the
     /// lifetime limitations around f might be lowered.
+    ///
+    /// # Deprecated: migrating to [`Database::run`]
+    ///
+    /// `transact`, [`transact_boxed`](Self::transact_boxed),
+    /// [`transact_boxed_local`](Self::transact_boxed_local), [`DatabaseTransact`],
+    /// [`TransactError`] and [`TransactOption`] are an older retry loop, kept for compatibility
+    /// and to be removed in the release after 0.13. Use [`Database::run`], or
+    /// [`Database::runner()`] to plug [`RunnerHooks`] or a
+    /// [`RetryPolicy`](crate::runner::RetryPolicy):
+    ///
+    /// ```no_run
+    /// # use foundationdb::*;
+    /// # async fn example(db: &Database) -> Result<(), FdbBindingError> {
+    /// // Before:
+    /// // db.transact_boxed((), |trx, ()| async move { trx.set(b"k", b"v"); Ok(()) }.boxed(),
+    /// //     TransactOption::default()).await?;
+    /// db.run(|trx, _maybe_committed| async move {
+    ///     trx.set(b"k", b"v");
+    ///     Ok::<_, FdbBindingError>(())
+    /// })
+    /// .await
+    /// # }
+    /// ```
+    ///
+    /// - `is_idempotent`: `run` always retries, including after a `commit_unknown_result`. The
+    ///   closure receives a [`MaybeCommitted`] flag that is set once an earlier attempt may have
+    ///   committed, so it can handle that case itself (for example by checking whether its
+    ///   writes landed, or by returning a non-retryable error).
+    /// - `retry_limit` / `time_out`: set [`options::TransactionOption::RetryLimit`] /
+    ///   [`options::TransactionOption::Timeout`] on the transaction (or their `Database`
+    ///   counterparts), which the C client enforces, or cap attempts with a
+    ///   [`RetryPolicy`](crate::runner::RetryPolicy). Unlike `time_out`, these do not read the
+    ///   wall clock, so they also behave deterministically under the simulator.
+    /// - Errors: the closure error must implement [`RetryableError`](crate::RetryableError),
+    ///   as [`FdbBindingError`](crate::FdbBindingError) does, instead of [`TransactError`].
+    #[deprecated(
+        since = "0.13.0",
+        note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
+    )]
+    #[allow(deprecated)]
     pub async fn transact<F>(&self, mut f: F, options: TransactOption) -> Result<F::Item, F::Error>
     where
         F: DatabaseTransact,
@@ -247,6 +287,11 @@ impl Database {
     /// Note that `TransactOption` also provides `retry_limit` and `time_out`, but these are
     /// Rust-side budgets that are only checked *between* retries. If the C API hangs during a call
     /// like `commit()` or `on_error()`, these budgets will not be reached.
+    #[deprecated(
+        since = "0.13.0",
+        note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
+    )]
+    #[allow(deprecated)]
     pub fn transact_boxed<'trx, F, D, T, E>(
         &'trx self,
         data: D,
@@ -289,6 +334,11 @@ impl Database {
     /// Note that `TransactOption` also provides `retry_limit` and `time_out`, but these are
     /// Rust-side budgets that are only checked *between* retries. If the C API hangs during a call
     /// like `commit()` or `on_error()`, these budgets will not be reached.
+    #[deprecated(
+        since = "0.13.0",
+        note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
+    )]
+    #[allow(deprecated)]
     pub fn transact_boxed_local<'trx, F, D, T, E>(
         &'trx self,
         data: D,
@@ -511,6 +561,12 @@ impl Database {
         Ok(busyness)
     }
 }
+/// The closure type driven by the deprecated [`Database::transact`] retry loop.
+#[deprecated(
+    since = "0.13.0",
+    note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
+)]
+#[allow(deprecated)]
 pub trait DatabaseTransact: Sized {
     type Item;
     type Error: TransactError;
@@ -518,6 +574,7 @@ pub trait DatabaseTransact: Sized {
     fn transact(self, trx: Transaction) -> Self::Future;
 }
 
+#[allow(deprecated)]
 #[allow(clippy::needless_lifetimes)]
 #[allow(clippy::type_complexity)]
 mod boxed {
@@ -571,6 +628,7 @@ mod boxed {
     }
 }
 
+#[allow(deprecated)]
 #[allow(clippy::needless_lifetimes)]
 #[allow(clippy::type_complexity)]
 mod boxed_local {
@@ -621,9 +679,14 @@ mod boxed_local {
 }
 
 /// A trait that must be implemented to use `Database::transact` this application error types.
+#[deprecated(
+    since = "0.13.0",
+    note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
+)]
 pub trait TransactError: From<FdbError> {
     fn try_into_fdb_error(self) -> Result<FdbError, Self>;
 }
+#[allow(deprecated)]
 impl<T> TransactError for T
 where
     T: From<FdbError> + TryInto<FdbError, Error = T>,
@@ -632,6 +695,7 @@ where
         self.try_into()
     }
 }
+#[allow(deprecated)]
 impl TransactError for FdbError {
     fn try_into_fdb_error(self) -> Result<FdbError, Self> {
         Ok(self)
@@ -639,6 +703,10 @@ impl TransactError for FdbError {
 }
 
 /// A set of options that controls the behavior of `Database::transact`.
+#[deprecated(
+    since = "0.13.0",
+    note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
+)]
 #[derive(Default, Clone)]
 pub struct TransactOption {
     pub retry_limit: Option<u32>,
@@ -646,6 +714,7 @@ pub struct TransactOption {
     pub is_idempotent: bool,
 }
 
+#[allow(deprecated)]
 impl TransactOption {
     /// An idempotent TransactOption
     pub fn idempotent() -> Self {

@@ -6,7 +6,7 @@
 // copied, modified, or distributed except according to those terms.
 
 use foundationdb::tuple::{Subspace, hca::HighContentionAllocator};
-use foundationdb::{FdbResult, TransactOption};
+use foundationdb::{FdbBindingError, FdbResult};
 use futures::prelude::*;
 use std::collections::HashSet;
 use std::iter::FromIterator;
@@ -68,11 +68,8 @@ async fn test_hca_concurrent_allocations() -> FdbResult<()> {
     let hca = HighContentionAllocator::new(Subspace::from_bytes(KEY));
 
     let all_ints: Vec<i64> = future::try_join_all((0..N).map(|_| {
-        db.transact_boxed(
-            &hca,
-            move |tx, hca| hca.allocate(tx).boxed(),
-            TransactOption::default(),
-        )
+        let hca = &hca;
+        db.run(move |tx, _| async move { Ok::<_, FdbBindingError>(hca.allocate(&tx).await?) })
     }))
     .await
     .unwrap();

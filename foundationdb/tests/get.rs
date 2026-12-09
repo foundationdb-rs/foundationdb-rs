@@ -118,8 +118,8 @@ async fn make_dirty(db: &Database, key: &[u8]) -> FdbResult<()> {
 }
 
 #[tokio::test]
-async fn test_transact() -> FdbResult<()> {
-    const KEY: &[u8] = b"test_transact";
+async fn test_run_retry_limit_option() -> FdbResult<()> {
+    const KEY: &[u8] = b"test_run_retry_limit_option";
     const RETRY_COUNT: usize = 5;
     async fn async_body(
         db: &Database,
@@ -140,18 +140,18 @@ async fn test_transact() -> FdbResult<()> {
 
         trx.set(KEY, common::random_str(10).as_bytes());
 
-        // `Database::transact` will handle commit by itself, so returns without commit
+        // `Database::run` will handle commit by itself, so returns without commit
         Ok(())
     }
 
     let try_count = Arc::new(AtomicUsize::new(0));
     let db = common::database().await?;
+    let db_ref = &db;
     let res = db
-        .transact_boxed(
-            &db,
-            |trx, db| async_body(db, trx, try_count.clone()).boxed(),
-            TransactOption::default(),
-        )
+        .run(|trx, _| {
+            let try_count = try_count.clone();
+            async move { Ok::<_, FdbBindingError>(async_body(db_ref, &trx, try_count).await?) }
+        })
         .await;
     assert!(res.is_err(), "should not be able to commit");
 
@@ -163,8 +163,26 @@ async fn test_transact() -> FdbResult<()> {
 }
 
 #[tokio::test]
-async fn test_transact_limit() -> FdbResult<()> {
-    const KEY: &[u8] = b"test_transact_limit";
+async fn test_run_retry_policy_limit() -> FdbResult<()> {
+    const KEY: &[u8] = b"test_run_retry_policy_limit";
+
+    /// Gives up after a fixed number of attempts.
+    struct MaxAttempts(usize);
+    impl runner::RetryPolicy<FdbBindingError> for MaxAttempts {
+        fn decide(
+            &self,
+            _failure: runner::AttemptFailure<'_, FdbBindingError>,
+            proposed: RetryDecision,
+            attempt: usize,
+        ) -> RetryDecision {
+            if attempt + 1 >= self.0 {
+                RetryDecision::Fatal
+            } else {
+                proposed
+            }
+        }
+    }
+
     async fn async_body(
         db: &Database,
         trx: &Transaction,
@@ -181,21 +199,20 @@ async fn test_transact_limit() -> FdbResult<()> {
 
         trx.set(KEY, common::random_str(10).as_bytes());
 
-        // `Database::transact` will handle commit by itself, so returns without commit
+        // `Database::run` will handle commit by itself, so returns without commit
         Ok(())
     }
 
     let try_count = Arc::new(AtomicUsize::new(0));
     let db = common::database().await?;
+    let db_ref = &db;
     let res = db
-        .transact_boxed(
-            &db,
-            |trx, db| async_body(db, trx, try_count.clone()).boxed(),
-            TransactOption {
-                retry_limit: Some(5),
-                ..TransactOption::default()
-            },
-        )
+        .runner()
+        .retry_policy(&MaxAttempts(5))
+        .run(|trx, _| {
+            let try_count = try_count.clone();
+            async move { Ok::<_, FdbBindingError>(async_body(db_ref, &trx, try_count).await?) }
+        })
         .await;
     assert!(res.is_err(), "should not be able to commit");
 
@@ -205,8 +222,8 @@ async fn test_transact_limit() -> FdbResult<()> {
 }
 
 #[tokio::test]
-async fn test_transact_timeout() -> FdbResult<()> {
-    const KEY: &[u8] = b"test_transact_timeout";
+async fn test_run_timeout_option() -> FdbResult<()> {
+    const KEY: &[u8] = b"test_run_timeout_option";
     async fn async_body(
         db: &Database,
         trx: &Transaction,
@@ -223,21 +240,22 @@ async fn test_transact_timeout() -> FdbResult<()> {
 
         trx.set(KEY, common::random_str(10).as_bytes());
 
-        // `Database::transact` will handle commit by itself, so returns without commit
+        // `Database::run` will handle commit by itself, so returns without commit
         Ok(())
     }
 
     let try_count = Arc::new(AtomicUsize::new(0));
     let db = common::database().await?;
+    let db_ref = &db;
     let res = db
-        .transact_boxed(
-            &db,
-            |trx, db| async_body(db, trx, try_count.clone()).boxed(),
-            TransactOption {
-                time_out: Some(std::time::Duration::from_millis(250)),
-                ..TransactOption::default()
-            },
-        )
+        .run(|trx, _| {
+            let try_count = try_count.clone();
+            async move {
+                // Enforced by the C client, which keeps the deadline across `on_error`.
+                trx.set_option(options::TransactionOption::Timeout(250))?;
+                Ok::<_, FdbBindingError>(async_body(db_ref, &trx, try_count).await?)
+            }
+        })
         .await;
     assert!(res.is_err(), "should not be able to commit");
 
@@ -348,18 +366,18 @@ async fn test_set_raw_option() -> FdbResult<()> {
 
         trx.set(KEY, common::random_str(10).as_bytes());
 
-        // `Database::transact` will handle commit by itself, so returns without commit
+        // `Database::run` will handle commit by itself, so returns without commit
         Ok(())
     }
 
     let try_count = Arc::new(AtomicUsize::new(0));
     let db = common::database().await?;
+    let db_ref = &db;
     let res = db
-        .transact_boxed(
-            &db,
-            |trx, db| async_body(db, trx, try_count.clone()).boxed(),
-            TransactOption::default(),
-        )
+        .run(|trx, _| {
+            let try_count = try_count.clone();
+            async move { Ok::<_, FdbBindingError>(async_body(db_ref, &trx, try_count).await?) }
+        })
         .await;
     assert!(res.is_err(), "should not be able to commit");
 

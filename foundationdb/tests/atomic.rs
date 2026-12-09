@@ -6,7 +6,6 @@
 // copied, modified, or distributed except according to those terms.
 use byteorder::ByteOrder;
 use foundationdb::*;
-use futures::FutureExt;
 use futures::future::*;
 
 mod common;
@@ -16,58 +15,43 @@ fn set_test_options(trx: &Transaction) -> FdbResult<()> {
     trx.set_option(options::TransactionOption::Timeout(30_000))
 }
 
-async fn atomic_add(db: &Database, key: &[u8], value: i64) -> FdbResult<()> {
-    db.transact_boxed(
-        (key, value.to_le_bytes()),
-        |trx, (key, value)| {
-            async move {
-                set_test_options(trx)?;
-                trx.atomic_op(key, value, options::MutationType::Add);
-                Ok(())
-            }
-            .boxed()
-        },
+async fn atomic_add(db: &Database, key: &[u8], value: i64) -> Result<(), FdbBindingError> {
+    let value = value.to_le_bytes();
+    db.run(|trx, maybe_committed| async move {
         // Atomic addition is not idempotent: retry definite failures, but
-        // propagate commit_unknown_result instead of possibly adding twice.
-        TransactOption::default(),
-    )
+        // fail instead of possibly adding twice after commit_unknown_result.
+        if bool::from(maybe_committed) {
+            return Err(FdbBindingError::new_custom_error(
+                "atomic add may already have committed".into(),
+            ));
+        }
+        set_test_options(&trx)?;
+        trx.atomic_op(key, &value, options::MutationType::Add);
+        Ok(())
+    })
     .await
 }
 
-async fn clear_key(db: &Database, key: &[u8]) -> FdbResult<()> {
-    db.transact_boxed(
-        key,
-        |trx, key| {
-            async move {
-                set_test_options(trx)?;
-                trx.clear(key);
-                Ok(())
-            }
-            .boxed()
-        },
-        TransactOption::default(),
-    )
+async fn clear_key(db: &Database, key: &[u8]) -> Result<(), FdbBindingError> {
+    db.run(|trx, _| async move {
+        set_test_options(&trx)?;
+        trx.clear(key);
+        Ok(())
+    })
     .await
 }
 
-async fn read_counter(db: &Database, key: &[u8]) -> FdbResult<i64> {
-    db.transact_boxed(
-        key,
-        |trx, key| {
-            async move {
-                set_test_options(trx)?;
-                let value = trx.get(key, false).await?.expect("value should exist");
-                Ok(byteorder::LE::read_i64(&value))
-            }
-            .boxed()
-        },
-        TransactOption::default(),
-    )
+async fn read_counter(db: &Database, key: &[u8]) -> Result<i64, FdbBindingError> {
+    db.run(|trx, _| async move {
+        set_test_options(&trx)?;
+        let value = trx.get(key, false).await?.expect("value should exist");
+        Ok(byteorder::LE::read_i64(&value))
+    })
     .await
 }
 
 #[tokio::test]
-async fn test_atomic() -> FdbResult<()> {
+async fn test_atomic() -> Result<(), FdbBindingError> {
     const KEY: &[u8] = b"test-atomic";
 
     let db = common::database().await?;
