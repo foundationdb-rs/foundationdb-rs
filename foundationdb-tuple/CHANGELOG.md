@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-tuple-v0.12.0...foundationdb-tuple-v0.13.0) - 2026-12-09
+
+### <!-- 1 -->🚀 Features
+
+- Feat(tuple): implement TuplePack/TupleUnpack for i8
+
+
+
 ## [0.12.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-tuple-v0.11.0...foundationdb-tuple-v0.12.0) - 2026-12-08
 
 ### <!-- 0 -->⚠️ BREAKING CHANGES
