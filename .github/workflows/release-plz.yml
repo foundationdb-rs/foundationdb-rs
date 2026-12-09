@@ -13,6 +13,9 @@ jobs:
   release-plz:
     name: Release-plz
     runs-on: ubuntu-latest
+    outputs:
+      prs_created: ${{ steps.release-plz.outputs.prs_created }}
+      pr: ${{ steps.release-plz.outputs.pr }}
     steps:
       # We need fdb to build during release
       - name: Setup FoundationDB
@@ -26,6 +29,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Run release-plz
+        id: release-plz
         uses: MarcoIeni/release-plz-action@v0.5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -34,3 +38,43 @@ jobs:
           # (run by release-plz) needs a recent rustc. RUSTUP_TOOLCHAIN takes
           # precedence over the file, so the release step runs on stable.
           RUSTUP_TOOLCHAIN: stable
+
+  # The release PR is pushed with GITHUB_TOKEN, which does not trigger the
+  # usual PR workflows. Package its crates here, the way `cargo publish` will,
+  # and report the result as a commit status on the release PR.
+  release-pr-packaging:
+    name: Release PR packaging
+    needs: release-plz
+    if: needs.release-plz.outputs.prs_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Setup FoundationDB
+        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        with:
+          version: "7.4.3"
+      - name: Checkout the release PR
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ fromJSON(needs.release-plz.outputs.pr).head_branch }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Package publishable crates
+        id: package
+        run: python3 scripts/check_release_packaging.py
+      - name: Report status on the release PR
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATE: ${{ steps.package.outcome == 'success' && 'success' || 'failure' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/$(git rev-parse HEAD)" \
+            -f state="$STATE" \
+            -f context="Release PR packaging" \
+            -f description="cargo package with release-plz publish_features" \
+            -f target_url="$RUN_URL"
