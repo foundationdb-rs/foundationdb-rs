@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Setup FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        uses: foundationdb-rs/foundationdb-actions-install@v3
         with:
           version: "7.4.6"
 

@@ -30,16 +30,9 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Setup FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        uses: foundationdb-rs/foundationdb-actions-install@v3
         with:
-          version: "7.4.3"
-
-      - name: Check FDB library location
-        run: |
-          echo "=== Searching for libfdb_c ==="
-          find /usr -name "libfdb*" 2>/dev/null || true
-          find /opt -name "libfdb*" 2>/dev/null || true
-          ls -la /usr/local/lib/ 2>/dev/null | grep fdb || echo "No fdb in /usr/local/lib"
+          version: "7.4.6"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -70,9 +63,9 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Install FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        uses: foundationdb-rs/foundationdb-actions-install@v3
         with:
-          version: "7.4.3"
+          version: "7.4.6"
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -99,9 +92,11 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Install FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        uses: foundationdb-rs/foundationdb-actions-install@v3
         with:
-          version: "7.4.3"
+          version: "7.4.6"
+          # Only compiles: the client library is enough, no local cluster.
+          server: "false"
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -117,14 +112,13 @@ jobs:
   audit:
     name: Cargo audit
     runs-on: ubuntu-latest
-    # rustsec/audit-check reports warnings (unsound/unmaintained advisories) as a
-    # check run. Without checks: write the create call is rejected and the
-    # follow-up update fails with "Not Found", turning any warning into a red job.
+    # cargo audit only reads Cargo.lock: no FoundationDB install, no build.
+    # It runs directly instead of through rustsec/audit-check, whose latest
+    # release still targets Node.js 20. Vulnerabilities fail the job;
+    # warnings (unsound/unmaintained advisories) are printed in the log.
     permissions:
       contents: read
-      checks: write
-    # rustsec/audit-check builds cargo-audit, which needs a current rustc; the
-    # checked-in rust-toolchain.toml would otherwise force it onto the MSRV.
+    # Keep cargo on stable rather than the MSRV pinned by rust-toolchain.toml.
     env:
       RUSTUP_TOOLCHAIN: stable
 
@@ -132,13 +126,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Install FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
-        with:
-          version: "7.1.37"
-      - uses: rustsec/audit-check@v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run cargo audit
+        run: cargo audit
 
   release-packaging:
     name: Release packaging
@@ -154,9 +146,11 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Install FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        uses: foundationdb-rs/foundationdb-actions-install@v3
         with:
-          version: "7.4.3"
+          version: "7.4.6"
+          # Only compiles: the client library is enough, no local cluster.
+          server: "false"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

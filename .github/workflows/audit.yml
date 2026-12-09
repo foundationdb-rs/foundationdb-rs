@@ -7,26 +7,23 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     if: github.repository == 'foundationdb-rs/foundationdb-rs'
-    # rustsec/audit-check reports findings through the checks API.
+    # cargo audit only reads Cargo.lock: no FoundationDB install, no build.
+    # It runs directly instead of through rustsec/audit-check, whose latest
+    # release still targets Node.js 20. A new vulnerability fails the run,
+    # and GitHub notifies about the failed scheduled workflow.
     permissions:
       contents: read
-      checks: write
-      issues: write
-    # The checked-in rust-toolchain.toml pins the repo to the MSRV (1.89.0),
-    # but the latest cargo-audit needs a newer rustc to build. Override the
-    # file here to install and run it on stable (same trick as msrv.yml).
+    # The checked-in rust-toolchain.toml pins the repo to the MSRV (1.89.0);
+    # keep cargo on stable here (same trick as msrv.yml).
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - name: Install FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
-        with:
-          version: "7.1.37"
       - uses: actions/checkout@v7.0.1
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - uses: rustsec/audit-check@v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+      - name: Run cargo audit
+        run: cargo audit
