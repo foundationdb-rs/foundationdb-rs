@@ -19,9 +19,11 @@ jobs:
     steps:
       # We need fdb to build during release
       - name: Setup FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        uses: foundationdb-rs/foundationdb-actions-install@v3
         with:
-          version: "7.4.3"
+          version: "7.4.6"
+          # Only compiles: the client library is enough, no local cluster.
+          server: "false"
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
@@ -54,9 +56,11 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Setup FoundationDB
-        uses: foundationdb-rs/foundationdb-actions-install@v2.3.0
+        uses: foundationdb-rs/foundationdb-actions-install@v3
         with:
-          version: "7.4.3"
+          version: "7.4.6"
+          # Only compiles: the client library is enough, no local cluster.
+          server: "false"
       - name: Checkout the release PR
         uses: actions/checkout@v7.0.1
         with:
