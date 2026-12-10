@@ -30,9 +30,7 @@ object, and the `libfdb_c` the workload is linked with operates on it directly. 
 
 - the `libfdb_c` loaded with the workload must be **the one shipped with the `fdbserver` running
   the simulation** (same release). A mismatch is not detected and crashes;
-- that release must be 7.4.6 or newer and provide every C function `foundationdb` wraps. If it
-  does not, the workload fails to load with an `undefined symbol` error
-  (`LoadLibraryFailed` / `ExternalWorkloadLoadError` in the traces).
+- that release must be 7.4.6 or newer.
 
 To run workloads on FoundationDB 7.1 or 7.3, use `foundationdb-simulation` 0.4, the last release
 with the C++ shim.

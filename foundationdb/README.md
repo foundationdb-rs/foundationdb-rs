@@ -69,9 +69,9 @@ There is a single build of the crate, as for the official bindings: it embeds th
 
 | What                         | Supported                                                                                   |
 |------------------------------|---------------------------------------------------------------------------------------------|
-| Installed `libfdb_c`         | 7.3 and 7.4. The library must provide every C function the crate wraps.                     |
+| Installed `libfdb_c`         | 6.1 to 7.4. A method backed by a C function newer than the installed library fails with error 2108 (`unsupported_operation`): `get_approximate_size` (6.2), `get_estimated_range_size_bytes` (6.3), `get_main_thread_busyness` and `get_range_split_points` (7.0), `get_mapped_range` (7.1), `get_client_status` (7.3). The recipes need 7.3. |
 | API version                  | By default the newest supported by both the crate and the installed library (740 with a 7.4 library). Select an older one with `FdbApiBuilder::set_runtime_version`. |
-| Clusters older than the installed `libfdb_c` | Through the [multi-version client](https://apple.github.io/foundationdb/api-general.html#multi-version-client): load the older client library with the `ExternalClientLibrary` or `ExternalClientDirectory` network option and select an API version that it supports. |
+| Clusters of another version than the installed `libfdb_c` | Through the [multi-version client](https://apple.github.io/foundationdb/api-general.html#multi-version-client): load the older client library with the `ExternalClientLibrary` or `ExternalClientDirectory` network option and select an API version that it supports. |
 
 ### Exposed features
 

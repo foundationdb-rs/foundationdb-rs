@@ -18,9 +18,15 @@ jobs:
       matrix:
         os: ["ubuntu-latest", "macos-15", "macos-15-intel"]
         toolchain: ["1.89.0", "stable"]
-        # Oldest supported libfdb_c first: 7.1 lacks the functions resolved at
-        # runtime (foundationdb_sys::late).
-        fdb_version: ["7.4.6", "7.3.81", "7.1.67"]
+        # A release of every supported line. The older ones lack the functions
+        # resolved at runtime (foundationdb_sys::late).
+        fdb_version: ["7.4.6", "7.3.81", "7.1.67", "7.0.0", "6.3.24", "6.2.30", "6.1.13"]
+        exclude:
+          # FoundationDB publishes no Apple silicon package before 7.1.
+          - { os: "macos-15", fdb_version: "7.0.0" }
+          - { os: "macos-15", fdb_version: "6.3.24" }
+          - { os: "macos-15", fdb_version: "6.2.30" }
+          - { os: "macos-15", fdb_version: "6.1.13" }
 
     runs-on: ${{ matrix.os }}
 
