@@ -1231,25 +1231,29 @@ impl Transaction {
 
         // SAFETY: The C API returns a fresh, owned future containing mapped key-value pairs.
         unsafe {
-            FdbFuture::<MappedKeyValues>::new(fdb_sys::fdb_transaction_get_mapped_range(
-                self.inner.as_ptr(),
-                key_begin.as_ptr(),
-                fdb_len(key_begin.len(), "key_begin"),
-                fdb_bool(begin.or_equal()),
-                begin.offset(),
-                key_end.as_ptr(),
-                fdb_len(key_end.len(), "key_end"),
-                fdb_bool(end.or_equal()),
-                end.offset(),
-                mapper.as_ptr(),
-                fdb_len(mapper.len(), "mapper_length"),
-                fdb_limit(opt.limit.unwrap_or(0)),
-                fdb_limit(opt.target_bytes),
-                opt.mode.code(),
-                fdb_iteration(iteration),
-                fdb_bool(snapshot),
-                fdb_bool(opt.reverse),
-            ))
+            maybe_unsupported::<MappedKeyValues>(
+                fdb_sys::late::fdb_transaction_get_mapped_range().map(|get_mapped_range| {
+                    get_mapped_range(
+                        self.inner.as_ptr(),
+                        key_begin.as_ptr(),
+                        fdb_len(key_begin.len(), "key_begin"),
+                        fdb_bool(begin.or_equal()),
+                        begin.offset(),
+                        key_end.as_ptr(),
+                        fdb_len(key_end.len(), "key_end"),
+                        fdb_bool(end.or_equal()),
+                        end.offset(),
+                        mapper.as_ptr(),
+                        fdb_len(mapper.len(), "mapper_length"),
+                        fdb_limit(opt.limit.unwrap_or(0)),
+                        fdb_limit(opt.target_bytes),
+                        opt.mode.code(),
+                        fdb_iteration(iteration),
+                        fdb_bool(snapshot),
+                        fdb_bool(opt.reverse),
+                    )
+                }),
+            )
         }
         .map(move |result| {
             if let Ok(values) = &result {
@@ -1359,13 +1363,19 @@ impl Transaction {
     ) -> impl Future<Output = FdbResult<i64>> + Send + Sync + Unpin + use<> {
         // SAFETY: The C API returns a fresh, owned future containing an i64 size.
         unsafe {
-            FdbFuture::<i64>::new(fdb_sys::fdb_transaction_get_estimated_range_size_bytes(
-                self.inner.as_ptr(),
-                begin.as_ptr(),
-                fdb_len(begin.len(), "begin"),
-                end.as_ptr(),
-                fdb_len(end.len(), "end"),
-            ))
+            maybe_unsupported::<i64>(
+                fdb_sys::late::fdb_transaction_get_estimated_range_size_bytes().map(
+                    |get_estimated_range_size_bytes| {
+                        get_estimated_range_size_bytes(
+                            self.inner.as_ptr(),
+                            begin.as_ptr(),
+                            fdb_len(begin.len(), "begin"),
+                            end.as_ptr(),
+                            fdb_len(end.len(), "end"),
+                        )
+                    },
+                ),
+            )
         }
     }
 
@@ -1629,9 +1639,10 @@ impl Transaction {
     ) -> impl Future<Output = FdbResult<i64>> + Send + Sync + Unpin + use<> {
         // SAFETY: The C API returns a fresh, owned future containing an i64 size.
         unsafe {
-            FdbFuture::new(fdb_sys::fdb_transaction_get_approximate_size(
-                self.inner.as_ptr(),
-            ))
+            maybe_unsupported::<i64>(
+                fdb_sys::late::fdb_transaction_get_approximate_size()
+                    .map(|get_approximate_size| get_approximate_size(self.inner.as_ptr())),
+            )
         }
     }
 
@@ -1645,14 +1656,20 @@ impl Transaction {
     ) -> impl Future<Output = FdbResult<FdbKeys>> + Send + Sync + Unpin + use<> {
         // SAFETY: The C API returns a fresh, owned future containing a key array.
         unsafe {
-            FdbFuture::<FdbKeys>::new(fdb_sys::fdb_transaction_get_range_split_points(
-                self.inner.as_ptr(),
-                begin.as_ptr(),
-                fdb_len(begin.len(), "begin"),
-                end.as_ptr(),
-                fdb_len(end.len(), "end"),
-                chunk_size,
-            ))
+            maybe_unsupported::<FdbKeys>(
+                fdb_sys::late::fdb_transaction_get_range_split_points().map(
+                    |get_range_split_points| {
+                        get_range_split_points(
+                            self.inner.as_ptr(),
+                            begin.as_ptr(),
+                            fdb_len(begin.len(), "begin"),
+                            end.as_ptr(),
+                            fdb_len(end.len(), "end"),
+                            chunk_size,
+                        )
+                    },
+                ),
+            )
         }
     }
 

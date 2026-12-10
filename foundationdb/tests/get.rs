@@ -388,6 +388,10 @@ async fn test_set_raw_option() -> FdbResult<()> {
 
 #[tokio::test]
 async fn test_fails_to_set_unknown_raw_option() -> FdbResult<()> {
+    // libfdb_c 6.1 silently accepts an unknown option code.
+    if !common::fdb_at_least(620) {
+        return Ok(());
+    }
     let db = common::database().await?;
     let trx = db.create_trx()?;
     let res = trx.set_raw_option(0, None);

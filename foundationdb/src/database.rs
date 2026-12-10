@@ -27,9 +27,6 @@ use crate::{FdbError, FdbResult, error};
 use crate::error::RetryableError;
 use futures::prelude::*;
 
-/// `unsupported_operation`: the loaded libfdb_c is too old for the operation
-const ERR_UNSUPPORTED_OPERATION: i32 = 2108;
-
 /// Whether any earlier attempt in this run may have committed.
 ///
 /// Once true, this remains true for every subsequent attempt, even if later
@@ -124,14 +121,12 @@ impl Database {
         &self,
     ) -> impl Future<Output = FdbResult<crate::future::FdbSlice>> + Send + Sync + Unpin + use<>
     {
-        match fdb_sys::late::fdb_database_get_client_status() {
-            // SAFETY: The C API returns a fresh, owned future containing a byte string.
-            Some(get_client_status) => futures::future::Either::Left(unsafe {
-                crate::future::FdbFuture::new(get_client_status(self.inner.as_ptr()))
-            }),
-            None => futures::future::Either::Right(futures::future::ready(Err(
-                FdbError::from_code(ERR_UNSUPPORTED_OPERATION),
-            ))),
+        // SAFETY: The C API returns a fresh, owned future containing a byte string.
+        unsafe {
+            crate::future::maybe_unsupported(
+                fdb_sys::late::fdb_database_get_client_status()
+                    .map(|get_client_status| get_client_status(self.inner.as_ptr())),
+            )
         }
     }
 }
@@ -554,9 +549,13 @@ impl Database {
 
     /// Returns a value where 0 indicates that the client is idle and 1 (or larger) indicates that the client is saturated.
     /// By default, this value is updated every second.
+    ///
+    /// The underlying C function exists from FoundationDB 7.0. With an older
+    /// `libfdb_c` installed, this fails with error 2108 (`unsupported_operation`).
     pub async fn get_main_thread_busyness(&self) -> FdbResult<f64> {
-        let busyness =
-            unsafe { fdb_sys::fdb_database_get_main_thread_busyness(self.inner.as_ptr()) };
+        let get_main_thread_busyness = fdb_sys::late::fdb_database_get_main_thread_busyness()
+            .ok_or_else(error::unsupported_operation)?;
+        let busyness = unsafe { get_main_thread_busyness(self.inner.as_ptr()) };
         Ok(busyness)
     }
 }

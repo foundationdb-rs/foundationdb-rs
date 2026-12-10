@@ -11,7 +11,7 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 // selected at runtime and can be any version up to this one that the loaded
 // `libfdb_c` supports.
 
-/// Functions that the oldest supported `libfdb_c` (7.1) does not provide.
+/// Functions that the oldest supported `libfdb_c` (6.1) does not provide.
 ///
 /// A normal reference to a C function makes a binary fail to link, or to load,
 /// next to a library that lacks it, even when the call is never reached. The
@@ -22,7 +22,10 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 /// Adding a function here also requires listing it in `LATE_FUNCTIONS` of
 /// `build.rs`, which removes it from the generated bindings.
 pub mod late {
-    use super::{FDBDatabase, FDBFuture};
+    use super::{
+        FDBDatabase, FDBFuture, FDBKey, FDBMappedKeyValue, FDBStreamingMode, FDBTransaction,
+        fdb_bool_t, fdb_error_t,
+    };
     use std::ffi::{CStr, c_void};
     use std::sync::OnceLock;
 
@@ -98,6 +101,75 @@ pub mod late {
     }
 
     late_functions! {
+        /// `fdb_future_get_version`, provided by every `libfdb_c` but usable
+        /// only below API version 620: it is what `fdb_future_get_int64`
+        /// replaced, and the fallback when that one is absent (6.1).
+        fn fdb_future_get_version(f: *mut FDBFuture, out_version: *mut i64) -> fdb_error_t;
+
+        /// `fdb_future_get_int64`, provided by `libfdb_c` 6.2 and newer.
+        fn fdb_future_get_int64(f: *mut FDBFuture, out: *mut i64) -> fdb_error_t;
+
+        /// `fdb_transaction_get_approximate_size`, provided by `libfdb_c` 6.2 and newer.
+        fn fdb_transaction_get_approximate_size(tr: *mut FDBTransaction) -> *mut FDBFuture;
+
+        /// `fdb_transaction_get_estimated_range_size_bytes`, provided by `libfdb_c` 6.3 and newer.
+        fn fdb_transaction_get_estimated_range_size_bytes(
+            tr: *mut FDBTransaction,
+            begin_key_name: *const u8,
+            begin_key_name_length: i32,
+            end_key_name: *const u8,
+            end_key_name_length: i32,
+        ) -> *mut FDBFuture;
+
+        /// `fdb_database_get_main_thread_busyness`, provided by `libfdb_c` 7.0 and newer.
+        fn fdb_database_get_main_thread_busyness(db: *mut FDBDatabase) -> f64;
+
+        /// `fdb_future_get_key_array`, provided by `libfdb_c` 7.0 and newer.
+        fn fdb_future_get_key_array(
+            f: *mut FDBFuture,
+            out_key_array: *mut *const FDBKey,
+            out_count: *mut i32,
+        ) -> fdb_error_t;
+
+        /// `fdb_transaction_get_range_split_points`, provided by `libfdb_c` 7.0 and newer.
+        fn fdb_transaction_get_range_split_points(
+            tr: *mut FDBTransaction,
+            begin_key_name: *const u8,
+            begin_key_name_length: i32,
+            end_key_name: *const u8,
+            end_key_name_length: i32,
+            chunk_size: i64,
+        ) -> *mut FDBFuture;
+
+        /// `fdb_future_get_mappedkeyvalue_array`, provided by `libfdb_c` 7.1 and newer.
+        fn fdb_future_get_mappedkeyvalue_array(
+            f: *mut FDBFuture,
+            out_kv: *mut *const FDBMappedKeyValue,
+            out_count: *mut i32,
+            out_more: *mut fdb_bool_t,
+        ) -> fdb_error_t;
+
+        /// `fdb_transaction_get_mapped_range`, provided by `libfdb_c` 7.1 and newer.
+        fn fdb_transaction_get_mapped_range(
+            tr: *mut FDBTransaction,
+            begin_key_name: *const u8,
+            begin_key_name_length: i32,
+            begin_or_equal: fdb_bool_t,
+            begin_offset: i32,
+            end_key_name: *const u8,
+            end_key_name_length: i32,
+            end_or_equal: fdb_bool_t,
+            end_offset: i32,
+            mapper_name: *const u8,
+            mapper_name_length: i32,
+            limit: i32,
+            target_bytes: i32,
+            mode: FDBStreamingMode,
+            iteration: i32,
+            snapshot: fdb_bool_t,
+            reverse: fdb_bool_t,
+        ) -> *mut FDBFuture;
+
         /// `fdb_database_get_client_status`, provided by `libfdb_c` 7.3 and newer.
         fn fdb_database_get_client_status(db: *mut FDBDatabase) -> *mut FDBFuture;
     }

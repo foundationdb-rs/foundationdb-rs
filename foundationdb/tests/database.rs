@@ -24,6 +24,9 @@ async fn test_status() -> foundationdb::FdbResult<()> {
 
 #[tokio::test]
 async fn test_get_main_thread_busyness() -> foundationdb::FdbResult<()> {
+    if !common::fdb_at_least(700) {
+        return Ok(());
+    }
     let db = common::database().await?;
 
     let busyness = db

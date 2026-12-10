@@ -48,8 +48,10 @@ impl TryFrom<FdbFutureHandle> for MappedKeyValues {
         let mut len = 0;
         let mut more = 0;
 
+        let get_mappedkeyvalue_array = fdb_sys::late::fdb_future_get_mappedkeyvalue_array()
+            .ok_or_else(error::unsupported_operation)?;
         unsafe {
-            error::eval(fdb_sys::fdb_future_get_mappedkeyvalue_array(
+            error::eval(get_mappedkeyvalue_array(
                 f.as_ptr(),
                 &mut mapped_keyvalues,
                 &mut len,

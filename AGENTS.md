@@ -65,11 +65,15 @@ There are no per-version cargo features. The rules, the same as for the official
 - The API version is a runtime choice (`FdbApiBuilder::set_runtime_version`). The default is
   `api::get_default_api_version()`: the header version capped by what the loaded `libfdb_c`
   supports, which is also passed as header version to `fdb_select_api_version_impl`.
-- Every wrapped C function is linked normally, so the loaded `libfdb_c` must provide all of
-  them: currently 7.3 or newer. **Wrapping a C function that only exists in a newer release
-  raises the minimum `libfdb_c`** (and the minimum `fdbserver` for simulation, see below);
-  say so in the commit and update the README table.
-- Older clusters are reached through the multi-version client, not through an older build.
+- The oldest supported `libfdb_c` is 6.1. A normal reference to a C function makes the binary
+  fail to link or load next to a library that lacks it, so **a C function newer than 6.1 must
+  never be linked**: list it in `LATE_FUNCTIONS` (`foundationdb-sys/build.rs`), declare it in
+  `foundationdb_sys::late`, and return `error::unsupported_operation()` (2108) when the
+  accessor gives `None` (`future::maybe_unsupported` for futures). Update the README table.
+- Tests of such an operation return early with `common::fdb_at_least(<api version>)`: CI runs
+  the same build against a real library and cluster of every supported line (6.1 to 7.4).
+- Clusters of another version are reached through the multi-version client, not through
+  another build.
 
 Features of `foundationdb`: `uuid` + `recipes` (defaults), `num-bigint`, `trace`.
 

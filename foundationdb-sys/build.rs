@@ -12,11 +12,23 @@ use std::path::PathBuf;
 const INCLUDE_PATH: &str = "./include";
 
 /// Functions of the embedded header that the oldest supported `libfdb_c`
-/// (7.1) does not provide. A binary that references one of them fails to link
+/// (6.1) does not provide. A binary that references one of them fails to link
 /// or to load next to such a library, even if it never calls it. They are
 /// left out of the generated bindings and resolved at runtime instead, by
 /// `foundationdb_sys::late`, which must declare each of them.
 const LATE_FUNCTIONS: &[&str] = &[
+    // FoundationDB 6.2
+    "fdb_future_get_int64",
+    "fdb_transaction_get_approximate_size",
+    // FoundationDB 6.3
+    "fdb_transaction_get_estimated_range_size_bytes",
+    // FoundationDB 7.0
+    "fdb_database_get_main_thread_busyness",
+    "fdb_future_get_key_array",
+    "fdb_transaction_get_range_split_points",
+    // FoundationDB 7.1
+    "fdb_future_get_mappedkeyvalue_array",
+    "fdb_transaction_get_mapped_range",
     // FoundationDB 7.3
     "fdb_database_get_client_status",
 ];

@@ -88,10 +88,15 @@ fn parent() {
                 "{mode} run {run}: the child must exit cleanly with client tracing enabled, got {status}"
             );
             // A clean stop flushes the stop events and closes the trace file.
-            // libfdb_c only traces RunNetworkTerminating from 7.3.
-            let run_network_terminating = foundationdb::api::get_max_api_version() >= 730;
-            for expected in ["ClientStopNetwork", "RunNetworkTerminating", "</Trace>"] {
-                if expected == "RunNetworkTerminating" && !run_network_terminating {
+            // Older libfdb_c do not trace every stop event: ClientStopNetwork
+            // appears in 7.1 and RunNetworkTerminating in 7.3.
+            let max_api_version = foundationdb::api::get_max_api_version();
+            for (expected, since) in [
+                ("ClientStopNetwork", 710),
+                ("RunNetworkTerminating", 730),
+                ("</Trace>", 0),
+            ] {
+                if max_api_version < since {
                     continue;
                 }
                 assert!(

@@ -235,6 +235,9 @@ async fn test_range_option_async() -> FdbResult<()> {
 }
 
 async fn test_get_estimate_range() -> FdbResult<()> {
+    if !common::fdb_at_least(630) {
+        return Ok(());
+    }
     const N: u32 = 10000;
 
     let db = common::database().await?;
@@ -264,6 +267,9 @@ async fn test_get_estimate_range() -> FdbResult<()> {
 }
 
 async fn test_get_range_split_points() -> FdbResult<()> {
+    if !common::fdb_at_least(700) {
+        return Ok(());
+    }
     const N: u32 = 10000;
 
     let db = common::database().await?;
@@ -294,6 +300,9 @@ async fn test_get_range_split_points() -> FdbResult<()> {
 }
 
 async fn test_mapped_value() -> FdbResult<()> {
+    if !common::fdb_at_least(710) {
+        return Ok(());
+    }
     use foundationdb::tuple::{Subspace, pack};
 
     let db = common::database().await?;
@@ -384,6 +393,9 @@ fn verify_mapped_values(
 }
 
 async fn test_mapped_values() -> FdbResult<()> {
+    if !common::fdb_at_least(710) {
+        return Ok(());
+    }
     use foundationdb::tuple::{Subspace, pack};
 
     let db = common::database().await?;
