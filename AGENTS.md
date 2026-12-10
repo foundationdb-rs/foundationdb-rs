@@ -6,21 +6,21 @@ this repository. Claude Code loads it via `@AGENTS.md` from `CLAUDE.md`.
 ## What this is
 
 `foundationdb-rs` is a futures-based Rust client for FoundationDB layered over the FDB C API.
-It is a Cargo workspace (resolver 2, Rust edition 2024, MSRV 1.89.0) supporting many FDB API
-versions (5.1 through 7.4) from a single codebase via cargo features.
+It is a Cargo workspace (resolver 2, Rust edition 2024, MSRV 1.89.0). Like the official
+bindings, there is a single build: it embeds the headers of the newest supported FDB release
+(7.4) and the API version is selected at runtime.
 
 ## Build / test / lint
 
-Use the cargo aliases in `.cargo/config.toml` rather than spelling out feature flags. They
-target the latest FDB (7.4) with embedded headers, so they build without FoundationDB
-installed (works under Nix):
+The cargo aliases in `.cargo/config.toml` target the main crate. The FDB headers are embedded,
+so only `libfdb_c` is needed to link (works under Nix):
 
 ```bash
-cargo build-fdb-latest     # build -p foundationdb --features embedded-fdb-include,fdb-7_4
-cargo test-fdb-latest      # test  ''            ''
-cargo check-fdb-latest     # check ''            ''
-cargo clippy-fdb-latest    # clippy ''           ''
-cargo doc-fdb-latest       # doc   ''            ''
+cargo build-fdb-latest     # build -p foundationdb
+cargo test-fdb-latest      # test  ''
+cargo check-fdb-latest     # check ''
+cargo clippy-fdb-latest    # clippy ''
+cargo doc-fdb-latest       # doc   ''
 cargo clippy-all           # whole-workspace clippy, all features, -D warnings (run before pushing)
 ```
 
@@ -30,7 +30,6 @@ Always run `cargo fmt --all` and `cargo clippy-all` before committing (CI gates 
 Other crates:
 ```bash
 cargo test -p foundationdb-tuple --all-features
-cargo test -p foundationdb-macros
 ```
 
 Run a single test: `cargo test-fdb-latest <test_name>` (append filters after `--`). Most
@@ -57,25 +56,32 @@ The Rust toolchain is pinned to the workspace MSRV (`1.89.0`) via `rust-toolchai
 `flake.nix` reads (`fromRustupToolchainFile`). So `nix develop` (and any local rustup) builds
 at MSRV, catching features stabilized after the MSRV before CI does.
 
-## Feature flags (API version selection)
+## FDB versions and feature flags
 
-`foundationdb`, `foundationdb-sys`, and `foundationdb-gen` are gated by exactly one FDB
-version feature: `fdb-5_1`, `fdb-5_2`, `fdb-6_0`..`fdb-6_3`, `fdb-7_0`, `fdb-7_1`, `fdb-7_3`,
-`fdb-7_4`. Other useful features: `embedded-fdb-include` (compile without FDB installed),
-`uuid` + `recipes` (defaults of `foundationdb`), `num-bigint`, `trace`.
+There are no per-version cargo features. The rules, the same as for the official bindings:
+
+- `foundationdb-sys` and `foundationdb-gen` embed one `fdb_c.h` / `fdb.options`, those of the
+  newest supported release. `foundationdb_sys::FDB_API_VERSION` is that header version.
+- The API version is a runtime choice (`FdbApiBuilder::set_runtime_version`). The default is
+  `api::get_default_api_version()`: the header version capped by what the loaded `libfdb_c`
+  supports, which is also passed as header version to `fdb_select_api_version_impl`.
+- Every wrapped C function is linked normally, so the loaded `libfdb_c` must provide all of
+  them: currently 7.3 or newer. **Wrapping a C function that only exists in a newer release
+  raises the minimum `libfdb_c`** (and the minimum `fdbserver` for simulation, see below);
+  say so in the commit and update the README table.
+- Older clusters are reached through the multi-version client, not through an older build.
+
+Features of `foundationdb`: `uuid` + `recipes` (defaults), `num-bigint`, `trace`.
 
 ## Architecture
 
 Layered, bottom to top:
 
-- **foundationdb-sys** - raw `bindgen` FFI to `libfdb_c`. Embedded headers live in
-  `foundationdb-sys/include/<version>/`; `build.rs` picks the dir from the version feature.
-  Defines the `if_cfg_api_versions!` macro for combinatorial version gating.
+- **foundationdb-sys** - raw `bindgen` FFI to `libfdb_c`. The embedded headers of the newest
+  supported release live in `foundationdb-sys/include/`.
 - **foundationdb-gen** - parses `fdb.options` XML and emits type-safe option enums
   (`DatabaseOption`/`TransactionOption`/`NetworkOption`) with `code()` + unsafe `apply()`.
   Invoked from `foundationdb/build.rs` at build time; output lands in `OUT_DIR/options.rs`.
-- **foundationdb-macros** - `#[cfg_api_versions(min=.., max=..)]` proc macro expanding to the
-  right per-version cfg flags.
 - **foundationdb-tuple** - the FDB tuple layer (pack/unpack with type codes), `Subspace`,
   `Versionstamp`. Re-exported from the main crate.
 - **foundationdb** - the public async API. Key files in `foundationdb/src/`:
@@ -105,8 +111,10 @@ loop, transaction lifecycle, directory/tuple layers are **hand-written**.
 - **foundationdb-bindingtester** - implements Apple's official bindingtester protocol; how we
   prove spec compliance against the Python bindings.
 - **foundationdb-simulation** - load Rust workloads (`RustWorkload` trait) into FDB's
-  deterministic simulator as a cdylib. NOTE: the C-API path needs `fdbserver` >= 7.4.6
-  (7.4.3/.4/.5 have an incompatible ABI); 7.1/7.3 use the C++ shim via the official Docker image.
+  deterministic simulator as a cdylib. Only the C workload ABI is supported
+  (`useCAPI = true`): it needs `fdbserver` >= 7.4.6 (7.4.3/.4/.5 have an incompatible ABI).
+  The workload shares C++ objects with `fdbserver` through `libfdb_c`, so the `libfdb_c` it
+  loads must be the one of the `fdbserver` release running it.
 - **foundationdb-recipes-simulation** - example simulation workloads (leader election, etc.).
 - **foundationdb-profiling** - decodes FDB client transaction profiling data; does no I/O
   and has no fdb-rs runtime dependency, the caller reads the rows with its own bindings.
@@ -126,8 +134,8 @@ CI runs this hourly and on PRs labelled `correctness`.
 
 - Commit messages follow Conventional Commits (`feat`, `fix`, `docs`, `chore`, ...).
 - `CHANGELOG.md` files are generated by release-plz / git-cliff. Do not hand-edit them.
-- Code is multi-version: when adding version-specific code, gate it with
-  `if_cfg_api_versions!` (sys) or `#[cfg_api_versions]` (macros) instead of bare `#[cfg]`.
+- Never gate code on an FDB version at compile time. Behaviour that depends on the API
+  version must branch on the version selected at runtime.
 - `boot()` is safe and idempotent; tests can boot (or just create a `Database`) in any order,
   in parallel. Never call `api::stop_network()` in tests except the dedicated lifecycle test
   (`foundationdb/tests/api.rs`): it is terminal for the process.
