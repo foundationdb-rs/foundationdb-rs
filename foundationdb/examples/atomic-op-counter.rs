@@ -12,9 +12,7 @@ async fn main() {
     // exit time. Finish or cancel your work, drop the Database handles, then
     // call `foundationdb::api::stop_network()` yourself (terminal: any
     // FoundationDB use afterwards fails with error 2025).
-    let db = Database::new_compat(None)
-        .await
-        .expect("failed to get database");
+    let db = Database::new(None).expect("failed to get database");
     db.set_option(options::DatabaseOption::TransactionTimeout(5000))
         .expect("failed to set transaction timeout");
     db.set_option(options::DatabaseOption::TransactionRetryLimit(3))

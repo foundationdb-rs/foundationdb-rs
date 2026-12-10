@@ -1324,10 +1324,7 @@ fn main() {
         .boot()
         .expect("failed to start the FoundationDB network");
 
-    let db = Arc::new(
-        futures::executor::block_on(fdb::Database::new_compat(cluster_path))
-            .expect("failed to get database"),
-    );
+    let db = Arc::new(fdb::Database::new(cluster_path).expect("failed to get database"));
 
     let mut sm = StackMachine::new(&db, Bytes::from(prefix.to_owned().into_bytes()));
     futures::executor::block_on(sm.run(db)).unwrap();
@@ -1352,7 +1349,7 @@ mod tests {
     #[ignore = "requires a running FoundationDB cluster"]
     fn on_error_restores_transaction_before_next_instruction() {
         futures::executor::block_on(async {
-            let db = Arc::new(Database::new_compat(None).await.expect("cannot open fdb"));
+            let db = Arc::new(Database::new(None).expect("cannot open fdb"));
             let mut sm = StackMachine::new(&db, Bytes::from(b"on-error-reuse".as_slice()));
             let key = b"on-error-reuse".as_slice();
             let instructions = [
@@ -1394,7 +1391,7 @@ mod tests {
     fn failed_instruction_keeps_current_transaction() {
         futures::executor::block_on(async {
             // A dedicated handle, so the retry limit below does not leak into other tests.
-            let db = Arc::new(Database::new_compat(None).await.expect("cannot open fdb"));
+            let db = Arc::new(Database::new(None).expect("cannot open fdb"));
             db.set_option(fdb::options::DatabaseOption::TransactionRetryLimit(0))
                 .expect("cannot set retry limit");
             let prefix = b"failed-instr-keeps-trx".as_slice();
@@ -1445,7 +1442,7 @@ mod tests {
     #[ignore = "requires a running FoundationDB cluster"]
     fn log_stack_leaves_current_transaction_alone() {
         futures::executor::block_on(async {
-            let db = Arc::new(Database::new_compat(None).await.expect("cannot open fdb"));
+            let db = Arc::new(Database::new(None).expect("cannot open fdb"));
             let prefix = b"log-stack-new-trx".as_slice();
             let key = [prefix, b"/key"].concat();
             let log_prefix = [prefix, b"/log/"].concat();

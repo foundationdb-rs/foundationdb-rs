@@ -3,7 +3,7 @@
 
 release-plz runs `cargo publish -p <crate> --features <publish_features>` for
 each crate, and only at release time. A crate whose `publish_features` are
-wrong (for example missing an fdb-X_Y feature) is only caught then, after
+wrong (for example a feature the crate no longer has) is only caught then, after
 some crates are already on crates.io.
 
 This script reads `release-plz.toml` and, for every publishable workspace

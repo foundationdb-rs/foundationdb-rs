@@ -16,7 +16,7 @@ pub fn random_str(len: usize) -> String {
 
 #[allow(unused)]
 pub async fn database() -> fdb::FdbResult<fdb::Database> {
-    fdb::Database::new_compat(None).await
+    fdb::Database::new(None)
 }
 
 /// Whether the installed `libfdb_c` is at least the release with this API

@@ -158,9 +158,7 @@ fn use_fdb(trace_dir: String) {
         .expect("failed to boot fdb");
 
     futures::executor::block_on(async {
-        let db = Database::new_compat(None)
-            .await
-            .expect("failed to open fdb");
+        let db = Database::new(None).expect("failed to open fdb");
         db.run(|trx, _| async move {
             trx.set(b"exit_with_client_trace", b"ok");
             Ok::<_, FdbBindingError>(())
