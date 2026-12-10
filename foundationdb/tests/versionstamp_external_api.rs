@@ -1,4 +1,3 @@
-#[foundationdb_macros::cfg_api_versions(min = 610)]
 mod external_api {
     use foundationdb::{
         Database,
@@ -25,11 +24,10 @@ mod external_api {
     #[tokio::test]
     async fn versionstamped_mutations_support_external_initialization() {
         unsafe {
+            // the installed libfdb_c may be older than the embedded header
+            let api_version = (sys::FDB_API_VERSION as i32).min(sys::fdb_get_max_api_version());
             assert_eq!(
-                sys::fdb_select_api_version_impl(
-                    sys::FDB_API_VERSION as i32,
-                    sys::FDB_API_VERSION as i32,
-                ),
+                sys::fdb_select_api_version_impl(api_version, api_version),
                 0,
                 "select API through the C API"
             );

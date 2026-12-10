@@ -6,7 +6,6 @@
 // copied, modified, or distributed except according to those terms.
 
 use foundationdb::*;
-use foundationdb_macros::cfg_api_versions;
 use futures::future::*;
 use std::ops::Deref;
 use std::sync::{Arc, atomic::*};
@@ -318,7 +317,6 @@ async fn test_get_addresses_for_key() -> FdbResult<()> {
     Ok(())
 }
 
-#[cfg_api_versions(min = 610)]
 #[tokio::test]
 async fn test_metadata_version() -> FdbResult<()> {
     let db = common::database().await?;

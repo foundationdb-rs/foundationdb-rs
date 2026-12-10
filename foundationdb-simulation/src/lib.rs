@@ -86,7 +86,8 @@ pub trait RustWorkload: Sized + 'static {
 
 /// Equivalent to the C++ abstract class `FDBWorkloadFactory`
 pub trait RustWorkloadFactory {
-    /// The runtime FDB_API_VERSION to use
+    /// The runtime FDB_API_VERSION to use, capped by what the `libfdb_c` of the
+    /// running fdbserver supports
     const FDB_API_VERSION: u32 = foundationdb_sys::FDB_API_VERSION;
     /// If the test file contains a key-value pair workloadName the value will be passed to this method (empty string otherwise).
     /// This way, a library author can implement many workloads in one library and use the test file to chose which one to run
@@ -96,7 +97,8 @@ pub trait RustWorkloadFactory {
 
 /// Automatically implements a WorkloadFactory for a single workload
 pub trait SingleRustWorkload: RustWorkload {
-    /// The runtime FDB_API_VERSION to use
+    /// The runtime FDB_API_VERSION to use, capped by what the `libfdb_c` of the
+    /// running fdbserver supports
     const FDB_API_VERSION: u32 = foundationdb_sys::FDB_API_VERSION;
     /// The implicit WorkloadFactory will call this method uppon each instantiation
     fn new(name: String, context: WorkloadContext) -> Self;
@@ -223,19 +225,14 @@ pub mod internals {
     pub use crate::bindings::{FDBWorkloadContext, str_from_c};
     pub use crate::fdb_rt::poll_pending_tasks;
 
-    #[cfg(feature = "cpp-abi")]
-    unsafe extern "C" {
-        pub fn workloadCppFactory(logger: *const u8) -> *const u8;
-    }
-
+    /// Entry point of the legacy C++ workload ABI (`useCAPI = false`, the
+    /// default of the `External` workload), which is not supported: fail with
+    /// an explanation instead of letting fdbserver report a missing symbol.
     #[allow(non_snake_case)]
-    #[cfg(not(feature = "cpp-abi"))]
     pub unsafe extern "C" fn workloadCppFactory(_logger: *const u8) -> *const u8 {
         eprintln!(
-            "This Rust workload was compiled without the C++ shim adapter. To fix this, either:
-
-- Re-run the simulation with `useCAPI = true` (FoundationDB 7.4 or newer), or
-- Recompile the workload with FoundationDB versions prior to 7.4 or the `cpp-abi` feature"
+            "Rust workloads only support the C workload ABI. Set `useCAPI = true` on the \
+             `External` workload of the test file (requires fdbserver 7.4.6 or newer)."
         );
         std::process::exit(1);
     }
@@ -257,9 +254,11 @@ macro_rules! register_factory {
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                let version = <$name as $crate::RustWorkloadFactory>::FDB_API_VERSION;
+                // never ask for more than the fdbserver's own libfdb_c supports
+                let version = (<$name as $crate::RustWorkloadFactory>::FDB_API_VERSION as i32)
+                    .min(foundationdb::api::get_default_api_version());
                 let _ = foundationdb::api::FdbApiBuilder::default()
-                    .set_runtime_version(version as i32)
+                    .set_runtime_version(version)
                     .build();
                 println!("FDB API version selected: {version}");
                 foundationdb::future::CUSTOM_EXECUTOR_HOOK
@@ -293,9 +292,11 @@ macro_rules! register_workload {
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                let version = <$name as $crate::SingleRustWorkload>::FDB_API_VERSION;
+                // never ask for more than the fdbserver's own libfdb_c supports
+                let version = (<$name as $crate::SingleRustWorkload>::FDB_API_VERSION as i32)
+                    .min(foundationdb::api::get_default_api_version());
                 let _ = foundationdb::api::FdbApiBuilder::default()
-                    .set_runtime_version(version as i32)
+                    .set_runtime_version(version)
                     .build();
                 println!("FDB API version selected: {version}");
                 foundationdb::future::CUSTOM_EXECUTOR_HOOK

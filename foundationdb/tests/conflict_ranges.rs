@@ -10,15 +10,10 @@
 //! The `\xff\xff/transaction/{read,write}_conflict_range/` special keyspaces
 //! exist from API version 630.
 
-#[allow(unused_imports)]
 use foundationdb::*;
-#[allow(unused_imports)]
-use foundationdb_macros::cfg_api_versions;
-
 mod common;
 
 /// Whether `ranges` holds exactly `begin..end`.
-#[allow(dead_code)]
 fn contains(ranges: &[ConflictRange], begin: &[u8], end: &[u8]) -> bool {
     ranges
         .iter()
@@ -26,7 +21,6 @@ fn contains(ranges: &[ConflictRange], begin: &[u8], end: &[u8]) -> bool {
 }
 
 /// A point read registers `key..key\x00`, a range read the range itself.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn read_conflict_ranges_report_reads() -> FdbResult<()> {
     const POINT: &[u8] = b"test-rcr-point";
@@ -61,7 +55,6 @@ async fn read_conflict_ranges_report_reads() -> FdbResult<()> {
 }
 
 /// A snapshot read is not serializable and registers no read conflict range.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn snapshot_reads_register_no_read_conflict_range() -> FdbResult<()> {
     const KEY: &[u8] = b"test-rcr-snapshot";
@@ -77,7 +70,6 @@ async fn snapshot_reads_register_no_read_conflict_range() -> FdbResult<()> {
 }
 
 /// Writes register write conflict ranges, and only those.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn write_conflict_ranges_report_writes() -> FdbResult<()> {
     const KEY: &[u8] = b"test-wcr-key";
@@ -111,7 +103,6 @@ async fn write_conflict_ranges_report_writes() -> FdbResult<()> {
 
 /// A range added without the associated read or write shows up in the keyspace
 /// matching its type.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn add_conflict_range_shows_up() -> FdbResult<()> {
     const READ_BEGIN: &[u8] = b"test-acr-read-a";
@@ -143,7 +134,6 @@ async fn add_conflict_range_shows_up() -> FdbResult<()> {
 }
 
 /// A fresh transaction has no conflict range at all.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn fresh_transaction_has_no_conflict_range() -> FdbResult<()> {
     let db = common::database().await?;
@@ -158,7 +148,6 @@ async fn fresh_transaction_has_no_conflict_range() -> FdbResult<()> {
 /// Hundreds of disjoint ranges do not fit in one `get_range` batch, so the
 /// reader has to paginate and to carry a begin marker whose end marker lands in
 /// the next batch. A single-batch read truncates the result here.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn many_conflict_ranges_are_fully_paginated() -> FdbResult<()> {
     const RANGES: usize = 500;
@@ -195,7 +184,6 @@ async fn many_conflict_ranges_are_fully_paginated() -> FdbResult<()> {
 
 /// Reading the conflict ranges is a binding-internal read: it must not move the
 /// usage counters of the attempt, nor consume the client budget.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn reading_conflict_ranges_is_unmetered() -> FdbResult<()> {
     const KEY: &[u8] = b"test-rcr-unmetered";

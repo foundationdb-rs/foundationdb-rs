@@ -16,8 +16,8 @@
 
 use crate::from_raw_fdb_slice;
 use crate::future::{FdbFutureHandle, FdbKeyValue};
-use crate::{error, KeySelector};
 use crate::{FdbError, FdbResult};
+use crate::{KeySelector, error};
 use foundationdb_sys as fdb_sys;
 use std::fmt;
 

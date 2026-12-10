@@ -1,11 +1,15 @@
-use foundationdb_macros::cfg_api_versions;
-
 mod common;
 
-#[cfg_api_versions(min = 730)]
 #[tokio::test]
 async fn test_status() -> foundationdb::FdbResult<()> {
     let db = common::database().await?;
+    // fdb_database_get_client_status exists from libfdb_c 7.3: with an older
+    // library the crate still loads, and only this call is refused.
+    if foundationdb::api::get_max_api_version() < 730 {
+        let code = db.get_client_status().await.map(|_| ()).unwrap_err().code();
+        assert_eq!(code, 2108, "unsupported_operation expected");
+        return Ok(());
+    }
     let status = db.get_client_status().await?;
 
     let status =
@@ -18,7 +22,6 @@ async fn test_status() -> foundationdb::FdbResult<()> {
     Ok(())
 }
 
-#[cfg_api_versions(min = 710)]
 #[tokio::test]
 async fn test_get_main_thread_busyness() -> foundationdb::FdbResult<()> {
     let db = common::database().await?;

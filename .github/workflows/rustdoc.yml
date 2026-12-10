@@ -28,7 +28,7 @@ jobs:
           toolchain: stable
 
       - name: Build Documentation
-        run: cargo doc --no-deps --features num-bigint,embedded-fdb-include,fdb-7_4
+        run: cargo doc --no-deps --features num-bigint
 
       - name: Deploy Docs
         uses: peaceiris/actions-gh-pages@v4

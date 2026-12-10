@@ -6,32 +6,23 @@
 // copied, modified, or distributed except according to those terms.
 #![doc = include_str!("../README.md")]
 
-use foundationdb_sys::if_cfg_api_versions;
-
 #[macro_use]
 extern crate static_assertions;
 
 pub mod api;
 #[deny(missing_docs)]
 pub mod budget;
-if_cfg_api_versions! {min = 510, max = 600 =>
-    pub mod cluster;
-}
 mod database;
 pub mod directory;
 #[deny(missing_docs)]
 pub mod env;
 mod error;
-if_cfg_api_versions! {min = 700 =>
-    #[deny(missing_docs)]
-    pub mod fdb_keys;
-}
+#[deny(missing_docs)]
+pub mod fdb_keys;
 pub mod future;
 mod keyselector;
-if_cfg_api_versions! {min = 710 =>
-    #[deny(missing_docs)]
-    pub mod mapped_key_values;
-}
+#[deny(missing_docs)]
+pub mod mapped_key_values;
 
 pub mod metrics;
 
@@ -57,10 +48,6 @@ mod tuple_ext;
 pub mod tuple {
     pub use crate::tuple_ext::*;
     pub use foundationdb_tuple::*;
-}
-
-if_cfg_api_versions! {min = 510, max = 600 =>
-    pub use crate::cluster::Cluster;
 }
 
 pub use crate::budget::{AttemptUsage, BudgetExceeded, BudgetKind, ClientBudget, UsageSnapshot};

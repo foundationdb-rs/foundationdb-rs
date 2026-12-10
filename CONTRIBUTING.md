@@ -64,7 +64,6 @@ For NixOS users, add this to your `configuration.nix` for the FDB cluster file:
 - `foundationdb-sys/` - Low-level C API bindings
 - `foundationdb-gen/` - Code generator for FDB options and types
 - `foundationdb-tuple/` - Tuple layer implementation
-- `foundationdb-macros/` - Procedural macros
 - `foundationdb-bindingtester/` - Official binding tester implementation
 - `foundationdb-simulation/` - Simulation testing framework
 

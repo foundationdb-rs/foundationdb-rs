@@ -26,7 +26,6 @@ use crate::metrics::{AttemptOutcome, MetricKey, TransactionMetrics};
 use crate::options;
 
 use crate::{FdbError, FdbResult, error};
-use foundationdb_macros::cfg_api_versions;
 
 use crate::error::FdbBindingError;
 
@@ -34,7 +33,6 @@ use futures::{
     Future, FutureExt, Stream, TryFutureExt, TryStreamExt, future, future::Either, stream,
 };
 
-#[cfg_api_versions(min = 610)]
 const METADATA_VERSION_KEY: &[u8] = b"\xff/metadataVersion";
 
 /// Special keyspace prefix for conflicting keys.
@@ -43,15 +41,11 @@ const CONFLICTING_KEYS_PREFIX: &[u8] = b"\xff\xff/transaction/conflicting_keys/"
 const CONFLICTING_KEYS_END: &[u8] = b"\xff\xff/transaction/conflicting_keys/\xff\xff";
 
 /// Special keyspace prefix for the read conflict ranges of a transaction.
-#[cfg_api_versions(min = 630)]
 const READ_CONFLICT_RANGE_PREFIX: &[u8] = b"\xff\xff/transaction/read_conflict_range/";
-#[cfg_api_versions(min = 630)]
 const READ_CONFLICT_RANGE_END: &[u8] = b"\xff\xff/transaction/read_conflict_range/\xff\xff";
 
 /// Special keyspace prefix for the write conflict ranges of a transaction.
-#[cfg_api_versions(min = 630)]
 const WRITE_CONFLICT_RANGE_PREFIX: &[u8] = b"\xff\xff/transaction/write_conflict_range/";
-#[cfg_api_versions(min = 630)]
 const WRITE_CONFLICT_RANGE_END: &[u8] = b"\xff\xff/transaction/write_conflict_range/\xff\xff";
 
 /// A key range reported by one of the conflict-range special keyspaces.
@@ -465,7 +459,6 @@ impl RangeOption<'_> {
         Some(self)
     }
 
-    #[cfg_api_versions(min = 710)]
     pub(crate) fn next_mapped_range(mut self, kvs: &MappedKeyValues) -> Option<Self> {
         if !kvs.more() {
             return None;
@@ -1218,7 +1211,6 @@ impl Transaction {
     /// In the [attempt usage](Self::attempt_usage), a resolved batch counts as
     /// one `call_get_range` and as the bytes of the primary key-values plus the
     /// nested key-values returned by the secondary queries.
-    #[cfg_api_versions(min = 710)]
     #[cfg_attr(
         feature = "trace",
         tracing::instrument(level = "debug", skip(self, opt, mapper, snapshot))
@@ -1302,7 +1294,6 @@ impl Transaction {
     /// using snapshot isolation AND disabling read-your-writes.
     ///
     /// More info can be found in the relevant [documentation](https://github.com/apple/foundationdb/wiki/Everything-about-GetMappedRange#input).
-    #[cfg_api_versions(min = 710)]
     #[cfg_attr(
         feature = "trace",
         tracing::instrument(level = "debug", skip(self, opt, mapper, snapshot))
@@ -1361,7 +1352,6 @@ impl Transaction {
     }
 
     /// Get the estimated byte size of the key range based on the byte sample collected by FDB
-    #[cfg_api_versions(min = 630)]
     pub fn get_estimated_range_size_bytes(
         &self,
         begin: &[u8],
@@ -1634,7 +1624,6 @@ impl Transaction {
     /// ranges, and write conflict ranges.
     ///
     /// This can be called multiple times before the transaction is committed.
-    #[cfg_api_versions(min = 620)]
     pub fn get_approximate_size(
         &self,
     ) -> impl Future<Output = FdbResult<i64>> + Send + Sync + Unpin + use<> {
@@ -1648,7 +1637,6 @@ impl Transaction {
 
     /// Gets a list of keys that can split the given range into (roughly) equally sized chunks based on chunk_size.
     /// Note: the returned split points contain the start key and end key of the given range.
-    #[cfg_api_versions(min = 700)]
     pub fn get_range_split_points(
         &self,
         begin: &[u8],
@@ -1732,7 +1720,6 @@ impl Transaction {
     /// The value of this key is sent to clients along with the read version from the proxy,
     /// so a client can read its value without communicating with a storage server.
     /// To retrieve the metadataVersion, you need to set `TransactionOption::ReadSystemKeys`
-    #[cfg_api_versions(min = 610)]
     pub async fn get_metadata_version(&self, snapshot: bool) -> FdbResult<Option<i64>> {
         match self.get(METADATA_VERSION_KEY, snapshot).await {
             Ok(Some(fdb_slice)) => {
@@ -1759,7 +1746,6 @@ impl Transaction {
         }
     }
 
-    #[cfg_api_versions(min = 610)]
     pub fn update_metadata_version(&self) {
         // The param is transformed by removing the final four bytes from ``param`` and reading
         // those as a little-Endian 32-bit integer to get a position ``pos``.
@@ -1850,7 +1836,6 @@ impl Transaction {
     /// # Errors
     ///
     /// Returns an `FdbError` if the special keyspace read fails.
-    #[cfg_api_versions(min = 630)]
     #[cfg_attr(feature = "trace", tracing::instrument(level = "debug", skip(self)))]
     pub async fn read_conflict_ranges(&self) -> FdbResult<Vec<ConflictRange>> {
         self.read_conflict_range_keyspace(READ_CONFLICT_RANGE_PREFIX, READ_CONFLICT_RANGE_END)
@@ -1880,7 +1865,6 @@ impl Transaction {
     /// # Errors
     ///
     /// Returns an `FdbError` if the special keyspace read fails.
-    #[cfg_api_versions(min = 630)]
     #[cfg_attr(feature = "trace", tracing::instrument(level = "debug", skip(self)))]
     pub async fn write_conflict_ranges(&self) -> FdbResult<Vec<ConflictRange>> {
         self.read_conflict_range_keyspace(WRITE_CONFLICT_RANGE_PREFIX, WRITE_CONFLICT_RANGE_END)

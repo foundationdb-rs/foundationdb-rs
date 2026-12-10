@@ -31,13 +31,9 @@ use std::pin::Pin;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-#[cfg_api_versions(min = 700)]
 pub use crate::fdb_keys::FdbKeys;
 use crate::from_raw_fdb_slice;
-#[cfg_api_versions(min = 710)]
 pub use crate::mapped_key_values::MappedKeyValues;
-use fdb_sys::if_cfg_api_versions;
-use foundationdb_macros::cfg_api_versions;
 use foundationdb_sys as fdb_sys;
 use futures::prelude::*;
 use futures::task::{AtomicWaker, Context, Poll};
@@ -538,13 +534,7 @@ impl TryFrom<FdbFutureHandle> for i64 {
 
     fn try_from(f: FdbFutureHandle) -> FdbResult<Self> {
         let mut version: i64 = 0;
-        error::eval(unsafe {
-            if_cfg_api_versions!(min = 620 => {
-                fdb_sys::fdb_future_get_int64(f.as_ptr(), &mut version)
-            } else {
-                fdb_sys::fdb_future_get_version(f.as_ptr(), &mut version)
-            })
-        })?;
+        error::eval(unsafe { fdb_sys::fdb_future_get_int64(f.as_ptr(), &mut version) })?;
         Ok(version)
     }
 }

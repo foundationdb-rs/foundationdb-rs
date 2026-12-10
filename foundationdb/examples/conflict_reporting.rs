@@ -10,7 +10,6 @@
 use foundationdb::options::TransactionOption;
 use foundationdb::runner::MetricsHooks;
 use foundationdb::*;
-use foundationdb_macros::cfg_api_versions;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,7 +21,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 ///
 /// The `\xff\xff/transaction/write_conflict_range/` special keyspace exists from
 /// API version 630, hence the two variants below.
-#[cfg_api_versions(min = 630)]
 async fn print_write_conflict_ranges(trx: &Transaction, attempt: usize) -> FdbResult<()> {
     let ranges = trx.write_conflict_ranges().await?;
     println!(
@@ -36,11 +34,6 @@ async fn print_write_conflict_ranges(trx: &Transaction, attempt: usize) -> FdbRe
             String::from_utf8_lossy(range.end()),
         );
     }
-    Ok(())
-}
-
-#[cfg_api_versions(min = 510, max = 620)]
-async fn print_write_conflict_ranges(_trx: &Transaction, _attempt: usize) -> FdbResult<()> {
     Ok(())
 }
 
