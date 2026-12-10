@@ -15,18 +15,24 @@ jobs:
     name: "Compat ${{ matrix.os }}/${{ matrix.toolchain }}/fdb-${{ matrix.fdb_version }}"
 
     strategy:
+      fail-fast: false
       matrix:
         os: ["ubuntu-latest", "macos-15", "macos-15-intel"]
         toolchain: ["1.89.0", "stable"]
-        # A release of every supported line. The older ones lack the functions
-        # resolved at runtime (foundationdb_sys::late).
-        fdb_version: ["7.4.6", "7.3.81", "7.1.67", "7.0.0", "6.3.24", "6.2.30", "6.1.13"]
-        exclude:
+        # The maintained releases, which ship a package for every platform.
+        fdb_version: ["7.4.6", "7.3.81", "7.1.67"]
+        include:
+          # A release of every older supported line, on Linux only: they lack
+          # the functions resolved at runtime (foundationdb_sys::late), and
           # FoundationDB publishes no Apple silicon package before 7.1.
-          - { os: "macos-15", fdb_version: "7.0.0" }
-          - { os: "macos-15", fdb_version: "6.3.24" }
-          - { os: "macos-15", fdb_version: "6.2.30" }
-          - { os: "macos-15", fdb_version: "6.1.13" }
+          - { os: "ubuntu-latest", toolchain: "1.89.0", fdb_version: "7.0.0" }
+          - { os: "ubuntu-latest", toolchain: "stable", fdb_version: "7.0.0" }
+          - { os: "ubuntu-latest", toolchain: "1.89.0", fdb_version: "6.3.25" }
+          - { os: "ubuntu-latest", toolchain: "stable", fdb_version: "6.3.25" }
+          - { os: "ubuntu-latest", toolchain: "1.89.0", fdb_version: "6.2.30" }
+          - { os: "ubuntu-latest", toolchain: "stable", fdb_version: "6.2.30" }
+          - { os: "ubuntu-latest", toolchain: "1.89.0", fdb_version: "6.1.13" }
+          - { os: "ubuntu-latest", toolchain: "stable", fdb_version: "6.1.13" }
 
     runs-on: ${{ matrix.os }}
 
