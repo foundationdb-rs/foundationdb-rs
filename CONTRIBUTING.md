@@ -12,14 +12,13 @@ You'll need:
 
 ### Quick Development Setup
 
-We provide cargo aliases that use embedded headers, so you can compile without having FoundationDB installed:
+The FoundationDB headers are embedded in the crates and there is no feature to select, so the
+plain cargo commands work as soon as `libfdb_c` is installed (any release from 6.1 to 7.4):
 
 ```shell
-# Build/test/check with latest FDB version (7.4)
-cargo build-fdb-latest
-cargo test-fdb-latest
-cargo check-fdb-latest
-cargo clippy-fdb-latest
+cargo build -p foundationdb
+cargo test -p foundationdb
+cargo clippy-all
 ```
 
 These commands will build the `foundationdb` crate with embedded headers for FDB 7.4.
@@ -73,7 +72,7 @@ For NixOS users, add this to your `configuration.nix` for the FDB cluster file:
 
 Run tests for the main crate:
 ```shell
-cargo test-fdb-latest
+cargo test -p foundationdb
 ```
 
 ### Binding Tester
@@ -111,7 +110,7 @@ correctness campaign before the nightly run.
 ## Code Style
 
 - Run `cargo fmt` before committing
-- Run `cargo clippy-fdb-latest` to check for common issues
+- Run `cargo clippy-all` to check for common issues
 - Follow Rust naming conventions and idioms
 
 ## Submitting Changes
@@ -119,8 +118,8 @@ correctness campaign before the nightly run.
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Make your changes
-4. Ensure tests pass (`cargo test-fdb-latest`)
-5. Run clippy (`cargo clippy-fdb-latest`)
+4. Ensure tests pass (`cargo test -p foundationdb`)
+5. Run clippy (`cargo clippy-all`)
 6. Format your code (`cargo fmt`)
 7. Commit your changes with a semantic commit message (see below)
 8. Push to your fork

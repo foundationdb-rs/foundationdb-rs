@@ -28,11 +28,7 @@ impl std::error::Error for CustomError {}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn do_run_with_custom_error() {
-    let db = Arc::new(
-        foundationdb::Database::new_compat(None)
-            .await
-            .expect("failed to open fdb"),
-    );
+    let db = Arc::new(foundationdb::Database::new(None).expect("failed to open fdb"));
 
     db.perform_no_op().await.expect("could not perform no_op");
 
@@ -58,11 +54,7 @@ async fn do_run_with_custom_error() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn do_run_in_spawned_task() {
-    let db = Arc::new(
-        foundationdb::Database::new_compat(None)
-            .await
-            .expect("failed to open fdb"),
-    );
+    let db = Arc::new(foundationdb::Database::new(None).expect("failed to open fdb"));
 
     if (timeout(Duration::from_secs(1), db.perform_no_op()).await).is_err() {
         panic!("database is unavailable");
@@ -82,11 +74,7 @@ async fn do_run_in_spawned_task() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn do_trx() {
-    let db = Arc::new(
-        foundationdb::Database::new_compat(None)
-            .await
-            .expect("failed to open fdb"),
-    );
+    let db = Arc::new(foundationdb::Database::new(None).expect("failed to open fdb"));
 
     let adb = db;
     tokio::spawn(async move {
@@ -101,11 +89,7 @@ async fn do_trx() {
 #[tokio::test(flavor = "multi_thread")]
 async fn do_run() {
     let limit_retry = 16;
-    let db = Arc::new(
-        foundationdb::Database::new_compat(None)
-            .await
-            .expect("failed to open fdb"),
-    );
+    let db = Arc::new(foundationdb::Database::new(None).expect("failed to open fdb"));
 
     let counter = AtomicI16::new(0);
     let counter_ref = &counter;
@@ -153,11 +137,7 @@ async fn do_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn do_run_with_transaction_limits() {
     let limit_retry = 16;
-    let db = Arc::new(
-        foundationdb::Database::new_compat(None)
-            .await
-            .expect("failed to open fdb"),
-    );
+    let db = Arc::new(foundationdb::Database::new(None).expect("failed to open fdb"));
 
     let db_arc = &db;
     let counter = AtomicI16::new(0);

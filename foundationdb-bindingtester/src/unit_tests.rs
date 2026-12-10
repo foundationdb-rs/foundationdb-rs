@@ -924,7 +924,7 @@ mod tests {
     fn unit_tests_pass() {
         let _ = env_logger::builder().is_test(true).try_init();
         futures::executor::block_on(async {
-            let db = Database::new_compat(None).await.expect("cannot open fdb");
+            let db = Database::new(None).expect("cannot open fdb");
             run_unit_tests(&db).await.expect("unit tests failed");
         });
     }

@@ -132,15 +132,6 @@ impl Database {
 }
 
 impl Database {
-    /// Create a database for the given configuration path
-    ///
-    /// This is the asynchronous twin of [`Database::new`], kept from the time
-    /// API versions below 610 needed a `Cluster` to open a database. Prefer
-    /// `Database::new`, `Database::from_path` or `Database::default`.
-    pub async fn new_compat(path: Option<&str>) -> FdbResult<Database> {
-        Database::new(path)
-    }
-
     /// Called to set an option an on `Database`.
     pub fn set_option(&self, opt: options::DatabaseOption) -> FdbResult<()> {
         unsafe { opt.apply(self.inner.as_ptr()) }

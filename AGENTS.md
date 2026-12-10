@@ -12,16 +12,13 @@ bindings, there is a single build: it embeds the headers of the newest supported
 
 ## Build / test / lint
 
-The cargo aliases in `.cargo/config.toml` target the main crate. The FDB headers are embedded,
-so only `libfdb_c` is needed to link (works under Nix):
+The FDB headers are embedded and there is no feature to select, so plain cargo commands
+work as soon as `libfdb_c` is available to link (works under Nix):
 
 ```bash
-cargo build-fdb-latest     # build -p foundationdb
-cargo test-fdb-latest      # test  ''
-cargo check-fdb-latest     # check ''
-cargo clippy-fdb-latest    # clippy ''
-cargo doc-fdb-latest       # doc   ''
-cargo clippy-all           # whole-workspace clippy, all features, -D warnings (run before pushing)
+cargo build -p foundationdb
+cargo test -p foundationdb
+cargo clippy-all           # alias: whole-workspace clippy, all features, -D warnings (run before pushing)
 ```
 
 Always run `cargo fmt --all` and `cargo clippy-all` before committing (CI gates on both;
@@ -32,7 +29,7 @@ Other crates:
 cargo test -p foundationdb-tuple --all-features
 ```
 
-Run a single test: `cargo test-fdb-latest <test_name>` (append filters after `--`). Most
+Run a single test: `cargo test -p foundationdb <test_name>` (append filters after `--`). Most
 `foundationdb` integration tests need a reachable FDB cluster.
 
 ### Running tests against a real cluster

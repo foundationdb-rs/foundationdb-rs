@@ -13,9 +13,7 @@ fn unix_now() -> u64 {
 
 #[tokio::test]
 async fn timekeeper() {
-    let database = foundationdb::Database::new_compat(None)
-        .await
-        .expect("Unable to create database");
+    let database = foundationdb::Database::new(None).expect("Unable to create database");
     let now = unix_now();
     // The cluster controller writes a timekeeper entry roughly every 10 seconds, but the
     // exact cadence is not guaranteed (slow CI runners, freshly created clusters), so a
@@ -72,7 +70,7 @@ async fn timekeeper() {
 
 #[tokio::test]
 async fn timekeeper_propagates_read_errors() -> Result<(), foundationdb::FdbBindingError> {
-    let database = foundationdb::Database::new_compat(None).await?;
+    let database = foundationdb::Database::new(None)?;
     let trx = database.create_trx()?;
     trx.set_read_version(1);
     let error = hint_version_from_timestamp(&trx, 0, HintMode::AfterTimestamp, true)

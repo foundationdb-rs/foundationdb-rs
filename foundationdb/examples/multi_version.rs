@@ -39,9 +39,7 @@ async fn main() {
     // FoundationDB use afterwards fails with error 2025).
 
     // You can replace `None` with an `Option` with the path to your `fdb.cluster` file
-    let db = Database::new_compat(None)
-        .await
-        .expect("failed to get database");
+    let db = Database::new(None).expect("failed to get database");
     db.set_option(options::DatabaseOption::TransactionTimeout(5000))
         .expect("failed to set transaction timeout");
     db.set_option(options::DatabaseOption::TransactionRetryLimit(3))

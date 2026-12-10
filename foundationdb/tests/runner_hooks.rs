@@ -52,7 +52,7 @@ async fn test_conflict_reports_in_metrics() -> FdbResult<()> {
 
                 if current == 0 {
                     // On first attempt, write the same key from another transaction
-                    let db2 = Database::new_compat(None).await?;
+                    let db2 = Database::new(None)?;
                     let other_trx = db2.create_trx()?;
                     other_trx.set(b"test_conflict_metrics_key", b"other_value");
                     other_trx

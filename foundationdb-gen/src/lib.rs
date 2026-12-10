@@ -148,7 +148,6 @@ impl FdbScope {
     fn c_enum_prefix(&self) -> &'static str {
         match self.name.as_str() {
             "NetworkOption" => "FDBNetworkOption_FDB_NET_OPTION_",
-            "ClusterOption" => "FDBClusterOption_FDB_CLUSTER_OPTION_",
             "DatabaseOption" => "FDBDatabaseOption_FDB_DB_OPTION_",
             "TransactionOption" => "FDBTransactionOption_FDB_TR_OPTION_",
             "StreamingMode" => "FDBStreamingMode_FDB_STREAMING_MODE_",
@@ -161,7 +160,6 @@ impl FdbScope {
 
     fn apply_arg_name(&self) -> Option<&'static str> {
         let s = match self.name.as_str() {
-            "ClusterOption" => "FDBCluster",
             "DatabaseOption" => "FDBDatabase",
             "TransactionOption" => "FDBTransaction",
             _ => return None,
@@ -172,7 +170,6 @@ impl FdbScope {
     fn apply_fn_name(&self) -> Option<&'static str> {
         let s = match self.name.as_str() {
             "NetworkOption" => "fdb_network_set_option",
-            "ClusterOption" => "fdb_cluster_set_option",
             "DatabaseOption" => "fdb_database_set_option",
             "TransactionOption" => "fdb_transaction_set_option",
             _ => return None,

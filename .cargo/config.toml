@@ -1,14 +1,4 @@
 [alias]
-# Common development aliases for contributors
-
-# Build/test/check the main crate. The FDB headers are embedded, so these work
-# with Nix or whenever libfdb_c is installed.
-build-fdb-latest = "build -p foundationdb"
-test-fdb-latest = "test -p foundationdb"
-check-fdb-latest = "check -p foundationdb"
-clippy-fdb-latest = "clippy -p foundationdb"
-doc-fdb-latest = "doc -p foundationdb"
-
 # Lint the whole workspace (all targets and features) and deny warnings.
 # Used by CI; run it before pushing.
 clippy-all = "clippy --workspace --all-targets --all-features -- -D warnings"
