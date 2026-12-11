@@ -13,6 +13,32 @@
 //! - [API versioning](https://apple.github.io/foundationdb/api-c.html#api-versioning)
 //! - [Network](https://apple.github.io/foundationdb/api-c.html#network)
 //!
+//! # API version
+//!
+//! There is a single build of the crate and the API version is selected at
+//! runtime. When nothing selects one, the default is
+//! [`get_default_api_version`]: the newest version supported by both the crate
+//! and the installed `libfdb_c` (740 with a 7.4 library, 710 with a 7.1 one).
+//!
+//! <div class="warning">
+//!
+//! The default follows the installed library, so upgrading `libfdb_c` can change
+//! the behavior the client provides. To keep it stable across upgrades, pin the
+//! version before creating any [`crate::Database`]:
+//!
+//! ```no_run
+//! let _ = foundationdb::api::FdbApiBuilder::default()
+//!     .set_runtime_version(730)
+//!     .build()
+//!     .expect("fdb api initialized");
+//! ```
+//!
+//! </div>
+//!
+//! A cluster of another version than the installed `libfdb_c` is reached through
+//! the [multi-version client](https://apple.github.io/foundationdb/api-general.html#multi-version-client),
+//! with an API version that the older client library supports too.
+//!
 //! The network lifecycle is tracked by a process-global state machine
 //! (`Uninitialized -> ApiVersionSelected -> Running -> Stopped`). Booting is safe
 //! and idempotent, the network is started lazily by [`crate::Database`]
@@ -451,6 +477,8 @@ impl FdbApiBuilder {
     ///
     /// Must be less than or equal to [`get_default_api_version`], which is also the default:
     /// the newest version supported by both these bindings and the loaded `libfdb_c`.
+    /// Because that default follows the installed library, an application that wants the
+    /// same behavior across `libfdb_c` upgrades should set its version explicitly.
     /// Language bindings which themselves expose API versioning will usually pass the version requested by the application.
     pub fn set_runtime_version(mut self, version: i32) -> Self {
         self.runtime_version = version;
