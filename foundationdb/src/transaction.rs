@@ -1211,6 +1211,9 @@ impl Transaction {
     /// In the [attempt usage](Self::attempt_usage), a resolved batch counts as
     /// one `call_get_range` and as the bytes of the primary key-values plus the
     /// nested key-values returned by the secondary queries.
+    ///
+    /// The underlying C function exists from FoundationDB 7.1. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     #[cfg_attr(
         feature = "trace",
         tracing::instrument(level = "debug", skip(self, opt, mapper, snapshot))
@@ -1298,6 +1301,9 @@ impl Transaction {
     /// using snapshot isolation AND disabling read-your-writes.
     ///
     /// More info can be found in the relevant [documentation](https://github.com/apple/foundationdb/wiki/Everything-about-GetMappedRange#input).
+    ///
+    /// The underlying C function exists from FoundationDB 7.1. With an older `libfdb_c`
+    /// installed, the stream yields with error 2108 (`unsupported_operation`).
     #[cfg_attr(
         feature = "trace",
         tracing::instrument(level = "debug", skip(self, opt, mapper, snapshot))
@@ -1356,6 +1362,9 @@ impl Transaction {
     }
 
     /// Get the estimated byte size of the key range based on the byte sample collected by FDB
+    ///
+    /// The underlying C function exists from FoundationDB 6.3. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     pub fn get_estimated_range_size_bytes(
         &self,
         begin: &[u8],
@@ -1634,6 +1643,9 @@ impl Transaction {
     /// ranges, and write conflict ranges.
     ///
     /// This can be called multiple times before the transaction is committed.
+    ///
+    /// The underlying C function exists from FoundationDB 6.2. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     pub fn get_approximate_size(
         &self,
     ) -> impl Future<Output = FdbResult<i64>> + Send + Sync + Unpin + use<> {
@@ -1648,6 +1660,9 @@ impl Transaction {
 
     /// Gets a list of keys that can split the given range into (roughly) equally sized chunks based on chunk_size.
     /// Note: the returned split points contain the start key and end key of the given range.
+    ///
+    /// The underlying C function exists from FoundationDB 7.0. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     pub fn get_range_split_points(
         &self,
         begin: &[u8],
