@@ -18,6 +18,15 @@ use std::ffi::CStr;
 use std::fmt;
 use std::fmt::{Debug, Display, Formatter};
 
+/// `unsupported_operation`
+const ERR_UNSUPPORTED_OPERATION: i32 = 2108;
+
+/// The error of an operation backed by a C function that the loaded `libfdb_c`
+/// is too old to provide (see `foundationdb_sys::late`).
+pub(crate) fn unsupported_operation() -> FdbError {
+    FdbError::from_code(ERR_UNSUPPORTED_OPERATION)
+}
+
 pub(crate) fn eval(error_code: fdb_sys::fdb_error_t) -> FdbResult<()> {
     let rust_code: i32 = error_code;
     if rust_code == 0 {

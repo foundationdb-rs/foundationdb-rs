@@ -19,6 +19,19 @@ The previous version (0.3) is still maintained and is available within the 0.3 b
 
 You can access the `main` branch documentation [here](https://foundationdb-rs.github.io/foundationdb-rs/foundationdb/index.html).
 
+## Supported FoundationDB versions
+
+There is a single build of the crates, without any cargo feature to select a FoundationDB
+version: the headers of the newest supported release (7.4) are embedded, and the API version
+is selected at runtime, as for the official bindings.
+
+- Installed `libfdb_c`: 6.1 to 7.4.
+- API version: by default the newest supported by both the crate and the installed library,
+  or the one set with `FdbApiBuilder::set_runtime_version`.
+- Simulation workloads (`foundationdb-simulation`): `fdbserver` 7.4.6 or newer.
+
+Details are in the [foundationdb's README](foundationdb/README.md#supported-foundationdb-versions).
+
 ## Supported platforms
 
 Supported platforms are listed on the [foundationdb's README](foundationdb/README.md).

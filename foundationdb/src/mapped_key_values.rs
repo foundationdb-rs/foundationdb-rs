@@ -16,8 +16,8 @@
 
 use crate::from_raw_fdb_slice;
 use crate::future::{FdbFutureHandle, FdbKeyValue};
-use crate::{error, KeySelector};
 use crate::{FdbError, FdbResult};
+use crate::{KeySelector, error};
 use foundationdb_sys as fdb_sys;
 use std::fmt;
 
@@ -48,8 +48,10 @@ impl TryFrom<FdbFutureHandle> for MappedKeyValues {
         let mut len = 0;
         let mut more = 0;
 
+        let get_mappedkeyvalue_array = fdb_sys::late::fdb_future_get_mappedkeyvalue_array()
+            .ok_or_else(error::unsupported_operation)?;
         unsafe {
-            error::eval(fdb_sys::fdb_future_get_mappedkeyvalue_array(
+            error::eval(get_mappedkeyvalue_array(
                 f.as_ptr(),
                 &mut mapped_keyvalues,
                 &mut len,

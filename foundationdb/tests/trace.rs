@@ -26,9 +26,7 @@ async fn test_trace() {
 #[cfg(feature = "trace")]
 #[tracing::instrument(skip_all)]
 async fn test_traces_on_run() {
-    let db = foundationdb::Database::new_compat(None)
-        .await
-        .expect("failed to open fdb");
+    let db = foundationdb::Database::new(None).expect("failed to open fdb");
 
     db.run(|trx, _b| async move {
         trx.set("tracing".as_ref(), "ok".as_ref());

@@ -8,7 +8,7 @@ fn test_run() {
     let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         // Run the foundationdb client API
         let _drop_me = foundationdb::boot().expect("failed to initialize FoundationDB");
-        db = Some(futures::executor::block_on(foundationdb::Database::new_compat(None)).unwrap());
+        db = Some(foundationdb::Database::new(None).unwrap());
         // Try to escape via unwind
         panic!("UNWIND!")
     }));

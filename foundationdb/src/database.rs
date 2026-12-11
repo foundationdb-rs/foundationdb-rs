@@ -16,8 +16,6 @@ use std::pin::Pin;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
-use fdb_sys::if_cfg_api_versions;
-use foundationdb_macros::cfg_api_versions;
 use foundationdb_sys as fdb_sys;
 
 use crate::metrics::{MetricsReport, TransactionMetrics};
@@ -66,7 +64,6 @@ impl Drop for Database {
     }
 }
 
-#[cfg_api_versions(min = 610)]
 impl Database {
     /// Create a database for the given configuration path if any, or the default one.
     ///
@@ -114,38 +111,27 @@ impl Database {
     }
 }
 
-#[cfg_api_versions(min = 730)]
 impl Database {
     /// Retrieve a client-side status information in a JSON format.
+    ///
+    /// The underlying C function exists from FoundationDB 7.3. With an older
+    /// `libfdb_c` installed, the returned future fails with error 2108
+    /// (`unsupported_operation`).
     pub fn get_client_status(
         &self,
     ) -> impl Future<Output = FdbResult<crate::future::FdbSlice>> + Send + Sync + Unpin + use<>
     {
         // SAFETY: The C API returns a fresh, owned future containing a byte string.
         unsafe {
-            crate::future::FdbFuture::new(fdb_sys::fdb_database_get_client_status(
-                self.inner.as_ptr(),
-            ))
+            crate::future::maybe_unsupported(
+                fdb_sys::late::fdb_database_get_client_status()
+                    .map(|get_client_status| get_client_status(self.inner.as_ptr())),
+            )
         }
     }
 }
 
 impl Database {
-    /// Create a database for the given configuration path
-    ///
-    /// This is a compatibility api. If you only use API version ≥ 610 you should
-    /// use `Database::new`, `Database::from_path` or  `Database::default`.
-    pub async fn new_compat(path: Option<&str>) -> FdbResult<Database> {
-        crate::api::ensure_network_started()?;
-        if_cfg_api_versions!(min = 510, max = 600 => {
-            let cluster = crate::cluster::Cluster::new(path).await?;
-            let database = cluster.create_database().await?;
-            Ok(database)
-        } else {
-            Database::new(path)
-        })
-    }
-
     /// Called to set an option an on `Database`.
     pub fn set_option(&self, opt: options::DatabaseOption) -> FdbResult<()> {
         unsafe { opt.apply(self.inner.as_ptr()) }
@@ -554,10 +540,13 @@ impl Database {
 
     /// Returns a value where 0 indicates that the client is idle and 1 (or larger) indicates that the client is saturated.
     /// By default, this value is updated every second.
-    #[cfg_api_versions(min = 710)]
+    ///
+    /// The underlying C function exists from FoundationDB 7.0. With an older
+    /// `libfdb_c` installed, this fails with error 2108 (`unsupported_operation`).
     pub async fn get_main_thread_busyness(&self) -> FdbResult<f64> {
-        let busyness =
-            unsafe { fdb_sys::fdb_database_get_main_thread_busyness(self.inner.as_ptr()) };
+        let get_main_thread_busyness = fdb_sys::late::fdb_database_get_main_thread_busyness()
+            .ok_or_else(error::unsupported_operation)?;
+        let busyness = unsafe { get_main_thread_busyness(self.inner.as_ptr()) };
         Ok(busyness)
     }
 }

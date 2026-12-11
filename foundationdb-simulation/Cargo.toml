@@ -15,31 +15,15 @@ repository = "https://github.com/foundationdb-rs/foundationdb-rs"
 readme = "README.md"
 keywords = ["foundationdb", "simulation"]
 
-[package.metadata.docs.rs]
-features = ["embedded-fdb-include", "fdb-7_4"]
-
 [dependencies]
-foundationdb = { version = "0.12.0", path = "../foundationdb", default-features = false }
-foundationdb-sys = { version = "0.12.0", path = "../foundationdb-sys", default-features = false }
+foundationdb = { version = "0.12.0", path = "../foundationdb"}
+foundationdb-sys = { version = "0.12.0", path = "../foundationdb-sys" }
 
 [build-dependencies]
-cc = "1.2.65"
 bindgen = "0.73.2"
 
 [dev-dependencies]
 futures-util = "0.3.32"
-
-[features]
-default = ["embedded-fdb-include"]
-cpp-abi = []
-fdb-7_1 = ["foundationdb/fdb-7_1", "foundationdb-sys/fdb-7_1", "cpp-abi"]
-fdb-7_3 = ["foundationdb/fdb-7_3", "foundationdb-sys/fdb-7_3", "cpp-abi"]
-fdb-7_4 = ["foundationdb/fdb-7_4", "foundationdb-sys/fdb-7_4"]
-fdb-docker = []
-embedded-fdb-include = [
-    "foundationdb/embedded-fdb-include",
-    "foundationdb-sys/embedded-fdb-include",
-]
 
 [[example]]
 name = "atomic"

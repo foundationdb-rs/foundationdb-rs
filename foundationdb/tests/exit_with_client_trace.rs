@@ -88,7 +88,17 @@ fn parent() {
                 "{mode} run {run}: the child must exit cleanly with client tracing enabled, got {status}"
             );
             // A clean stop flushes the stop events and closes the trace file.
-            for expected in ["ClientStopNetwork", "RunNetworkTerminating", "</Trace>"] {
+            // Older libfdb_c do not trace every stop event: ClientStopNetwork
+            // appears in 7.1 and RunNetworkTerminating in 7.3.
+            let max_api_version = foundationdb::api::get_max_api_version();
+            for (expected, since) in [
+                ("ClientStopNetwork", 710),
+                ("RunNetworkTerminating", 730),
+                ("</Trace>", 0),
+            ] {
+                if max_api_version < since {
+                    continue;
+                }
                 assert!(
                     trace.contains(expected),
                     "{mode} run {run}: the trace file must contain {expected:?}"
@@ -148,9 +158,7 @@ fn use_fdb(trace_dir: String) {
         .expect("failed to boot fdb");
 
     futures::executor::block_on(async {
-        let db = Database::new_compat(None)
-            .await
-            .expect("failed to open fdb");
+        let db = Database::new(None).expect("failed to open fdb");
         db.run(|trx, _| async move {
             trx.set(b"exit_with_client_trace", b"ok");
             Ok::<_, FdbBindingError>(())

@@ -1,9 +1,5 @@
 use foundationdb::*;
-#[allow(unused_imports)]
-use foundationdb_macros::cfg_api_versions;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod common;
@@ -34,9 +30,11 @@ async fn test_happy_path_instrumented() -> FdbResult<()> {
 /// ReportConflictingKeys is enabled.
 ///
 /// ReportConflictingKeys (option 712) was added in FDB 6.3.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn test_conflict_reports_in_metrics() -> FdbResult<()> {
+    if !common::fdb_at_least(630) {
+        return Ok(());
+    }
     let db = common::database().await?;
     let attempt = Arc::new(AtomicU64::new(0));
 
@@ -54,7 +52,7 @@ async fn test_conflict_reports_in_metrics() -> FdbResult<()> {
 
                 if current == 0 {
                     // On first attempt, write the same key from another transaction
-                    let db2 = Database::new_compat(None).await?;
+                    let db2 = Database::new(None)?;
                     let other_trx = db2.create_trx()?;
                     other_trx.set(b"test_conflict_metrics_key", b"other_value");
                     other_trx
@@ -89,9 +87,11 @@ async fn test_conflict_reports_in_metrics() -> FdbResult<()> {
 /// Direct API: use Transaction::conflicting_keys() on a TransactionCommitError.
 ///
 /// ReportConflictingKeys (option 712) was added in FDB 6.3.
-#[cfg_api_versions(min = 630)]
 #[tokio::test]
 async fn test_conflict_keys_direct_api() -> FdbResult<()> {
+    if !common::fdb_at_least(630) {
+        return Ok(());
+    }
     let db = common::database().await?;
 
     // Transaction A: read, then try to commit after B writes the same key

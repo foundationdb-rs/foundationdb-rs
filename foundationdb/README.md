@@ -56,27 +56,27 @@ You first need to install FoundationDB. You can follow the official documentatio
 ### Add dependencies on foundationdb-rs
 
 ```shell
-cargo add foundationdb -F embedded-fdb-include
+cargo add foundationdb
 cargo add futures
 ```
 
 This Rust crate is not tied to any Async Runtime.
 
+### Supported FoundationDB versions
+
+There is a single build of the crate, as for the official bindings: it embeds the `fdb_c.h` and
+`fdb.options` of the newest supported release (7.4) and the API version is selected at runtime.
+
+| What                         | Supported                                                                                   |
+|------------------------------|---------------------------------------------------------------------------------------------|
+| Installed `libfdb_c`         | 6.1 to 7.4. A method backed by a C function newer than the installed library fails with error 2108 (`unsupported_operation`): `get_approximate_size` (6.2), `get_estimated_range_size_bytes` (6.3), `get_main_thread_busyness` and `get_range_split_points` (7.0), `get_mapped_range` (7.1), `get_client_status` (7.3). The recipes need 7.3. |
+| API version                  | By default the newest supported by both the crate and the installed library (740 with a 7.4 library). The default follows the installed library: pin it with `FdbApiBuilder::set_runtime_version` to keep the same behavior when `libfdb_c` is upgraded. |
+| Clusters of another version than the installed `libfdb_c` | Through the [multi-version client](https://apple.github.io/foundationdb/api-general.html#multi-version-client): load the older client library with the `ExternalClientLibrary` or `ExternalClientDirectory` network option and select an API version that it supports. |
+
 ### Exposed features
 
 | Features               | Notes                                                                          |
 |------------------------|--------------------------------------------------------------------------------|
-| `fdb-5_1`              | Support for FoundationDB 5.1.X                                                 |
-| `fdb-5_2`              | Support for FoundationDB 5.2.X                                                 |
-| `fdb-6_0`              | Support for FoundationDB 6.0.X                                                 |
-| `fdb-6_1`              | Support for FoundationDB 6.1.X                                                 |
-| `fdb-6_2`              | Support for FoundationDB 6.2.X                                                 |
-| `fdb-6_3`              | Support for FoundationDB 6.3.X                                                 |
-| `fdb-7_0`              | Support for FoundationDB 7.0.X                                                 |
-| `fdb-7_1`              | Support for FoundationDB 7.1.X                                                 |
-| `fdb-7_3`              | Support for FoundationDB 7.3.X                                                 |
-| `fdb-7_4`              | Support for FoundationDB 7.4.X                                                 |
-| `embedded-fdb-include` | Use the locally embedded FoundationDB fdb_c.h and fdb.options files to compile |
 | `uuid`                 | Support for the uuid crate for Tuples                                          |
 | `num-bigint`           | Support for the bigint crate for Tuples                                        |
 | `trace`                | Enable tracing on transaction related operations                               |

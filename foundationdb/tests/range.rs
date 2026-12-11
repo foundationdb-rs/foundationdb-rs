@@ -5,12 +5,9 @@
 // http://opensource.org/licenses/MIT>, at your option. This file may not be
 // copied, modified, or distributed except according to those terms.
 
-#[cfg_api_versions(min = 710)]
 use crate::tuple::Subspace;
 
 use foundationdb::*;
-use foundationdb_macros::cfg_api_versions;
-use foundationdb_sys::if_cfg_api_versions;
 use futures::future;
 use futures::prelude::*;
 
@@ -27,16 +24,10 @@ fn test_range() {
     futures::executor::block_on(test_get_range_async()).expect("failed to run");
     futures::executor::block_on(test_range_option_async()).expect("failed to run");
     futures::executor::block_on(test_get_ranges_async()).expect("failed to run");
-    if_cfg_api_versions!(min = 630 =>
-        futures::executor::block_on(test_get_estimate_range()).expect("failed to run")
-    );
-    if_cfg_api_versions!(min = 700 =>
-        futures::executor::block_on(test_get_range_split_points()).expect("failed to run")
-    );
-    if_cfg_api_versions!(min = 710 =>
-            futures::executor::block_on(test_mapped_value()).expect("failed to run");
-            futures::executor::block_on(test_mapped_values()).expect("failed to run")
-    )
+    futures::executor::block_on(test_get_estimate_range()).expect("failed to run");
+    futures::executor::block_on(test_get_range_split_points()).expect("failed to run");
+    futures::executor::block_on(test_mapped_value()).expect("failed to run");
+    futures::executor::block_on(test_mapped_values()).expect("failed to run");
 }
 
 async fn test_get_range_async() -> FdbResult<()> {
@@ -243,8 +234,10 @@ async fn test_range_option_async() -> FdbResult<()> {
     Ok(())
 }
 
-#[cfg_api_versions(min = 630)]
 async fn test_get_estimate_range() -> FdbResult<()> {
+    if !common::fdb_at_least(630) {
+        return Ok(());
+    }
     const N: u32 = 10000;
 
     let db = common::database().await?;
@@ -273,8 +266,10 @@ async fn test_get_estimate_range() -> FdbResult<()> {
     Ok(())
 }
 
-#[cfg_api_versions(min = 700)]
 async fn test_get_range_split_points() -> FdbResult<()> {
+    if !common::fdb_at_least(700) {
+        return Ok(());
+    }
     const N: u32 = 10000;
 
     let db = common::database().await?;
@@ -304,8 +299,10 @@ async fn test_get_range_split_points() -> FdbResult<()> {
     Ok(())
 }
 
-#[cfg_api_versions(min = 710)]
 async fn test_mapped_value() -> FdbResult<()> {
+    if !common::fdb_at_least(710) {
+        return Ok(());
+    }
     use foundationdb::tuple::{Subspace, pack};
 
     let db = common::database().await?;
@@ -349,7 +346,6 @@ async fn test_mapped_value() -> FdbResult<()> {
     Ok(())
 }
 
-#[cfg_api_versions(min = 710)]
 async fn clear_mapped_data(db: &Database, data_subspace: &Subspace, index_subspace: &Subspace) {
     let t = db.create_trx().expect("could not create transaction");
     t.clear_subspace_range(data_subspace);
@@ -357,7 +353,6 @@ async fn clear_mapped_data(db: &Database, data_subspace: &Subspace, index_subspa
     t.commit().await.expect("could not commit");
 }
 
-#[cfg_api_versions(min = 710)]
 fn verify_mapped_values(
     blue_counter: i32,
     vec_mapped_key_values: Vec<mapped_key_values::MappedKeyValues>,
@@ -397,8 +392,10 @@ fn verify_mapped_values(
     );
 }
 
-#[cfg_api_versions(min = 710)]
 async fn test_mapped_values() -> FdbResult<()> {
+    if !common::fdb_at_least(710) {
+        return Ok(());
+    }
     use foundationdb::tuple::{Subspace, pack};
 
     let db = common::database().await?;
@@ -446,7 +443,6 @@ async fn test_mapped_values() -> FdbResult<()> {
     Ok(())
 }
 
-#[cfg_api_versions(min = 710)]
 async fn setup_mapped_data(
     db: &Database,
     data_subspace: &Subspace,
