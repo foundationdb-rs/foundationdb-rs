@@ -65,9 +65,12 @@ API version as long as the installed library has the C function behind it (see
    changed afterwards. Selecting another value fails with error 2201.
 5. **With the multi-version client, the API version must be supported by every
    client library that is loaded**, so it is bounded by the oldest one.
-6. **This crate expects API version 610 or newer.** The oldest supported
-   `libfdb_c` is 6.1, the crate is only tested from 610, and the tuple layer
-   packs versionstamps with the 4-byte offset of API version 520.
+6. **This crate is tested from API version 610**, the default with the oldest
+   supported `libfdb_c` (6.1). Older API versions can be selected, and one test
+   runs versionstamped operations at 510, but nothing else is verified below
+   610. The versionstamp helpers of the tuple layer take the API version as an
+   argument, because the offset they append changed at 520: pass them the
+   version the process selected.
 
 The same rules apply to the official bindings. What differs is who picks the
 header version: the Go and Java bindings are released with FoundationDB and
@@ -207,9 +210,9 @@ fn main() -> foundationdb::FdbResult<()> {
 }
 ```
 
-The same options can come from the environment, without any code, since the
-client library reads `FDB_NETWORK_OPTION_<OPTION_NAME>` variables when the API
-version is selected:
+The same options can come from the environment, without any code: the client
+library reads `FDB_NETWORK_OPTION_<OPTION_NAME>` variables when the first
+network option is set or, at the latest, when the network is set up:
 
 ```text
 FDB_NETWORK_OPTION_EXTERNAL_CLIENT_DIRECTORY=/usr/lib/foundationdb/multiversion

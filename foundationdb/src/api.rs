@@ -67,11 +67,9 @@ pub fn get_default_api_version() -> i32 {
 /// it did not select one yet (nothing was booted, no [`crate::Database`] was
 /// created) or when the application selected it by calling the C API itself.
 pub fn get_selected_api_version() -> Option<i32> {
-    match &*lock_network() {
-        NetworkLifecycle::Uninitialized => None,
-        NetworkLifecycle::ApiVersionSelected { api_version }
-        | NetworkLifecycle::Running { api_version, .. }
-        | NetworkLifecycle::Stopped { api_version } => Some(*api_version),
+    match SELECTED_API_VERSION.load(Ordering::Acquire) {
+        0 => None,
+        version => Some(version),
     }
 }
 
@@ -108,6 +106,11 @@ static STOP_ON_EXIT: AtomicBool = AtomicBool::new(true);
 // Last error returned by fdb_run_network (0 = none). An atomic, not a mutex: the
 // network thread must never take a lock shared with the thread joining it.
 static NETWORK_RUN_ERROR: AtomicI32 = AtomicI32::new(0);
+
+/// The API version held by `NETWORK` (0 while none is selected), mirrored so
+/// that it can be read without the lock: readers include code running on the
+/// network thread, which must never wait on `NETWORK`.
+static SELECTED_API_VERSION: AtomicI32 = AtomicI32::new(0);
 
 fn lock_network() -> MutexGuard<'static, NetworkLifecycle> {
     // State is only mutated after the corresponding FFI call succeeded, so a
@@ -153,6 +156,7 @@ impl NetworkLifecycle {
                 *self = NetworkLifecycle::ApiVersionSelected {
                     api_version: version,
                 };
+                SELECTED_API_VERSION.store(version, Ordering::Release);
                 Ok(())
             }
             NetworkLifecycle::ApiVersionSelected { api_version }

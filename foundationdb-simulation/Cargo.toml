@@ -16,7 +16,7 @@ readme = "README.md"
 keywords = ["foundationdb", "simulation"]
 
 [dependencies]
-foundationdb = { version = "0.12.0", path = "../foundationdb"}
+foundationdb = { version = "0.12.0", path = "../foundationdb", default-features = false }
 foundationdb-sys = { version = "0.12.0", path = "../foundationdb-sys" }
 
 [build-dependencies]

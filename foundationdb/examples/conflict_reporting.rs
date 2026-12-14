@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// are used: the versionstamp is only resolved at commit time.
 ///
 /// The `\xff\xff/transaction/write_conflict_range/` special keyspace exists from
-/// API version 630, hence the two variants below.
+/// API version 630: below, this read fails with error 2004.
 async fn print_write_conflict_ranges(trx: &Transaction, attempt: usize) -> FdbResult<()> {
     let ranges = trx.write_conflict_ranges().await?;
     println!(
