@@ -253,6 +253,52 @@ Options follow the installed library too: the crate exposes the options of
 7.4, and an option newer than the installed library is refused or ignored by
 it, whatever the API version.
 
+## Migrating from the `fdb-X_Y` features
+
+Up to 0.12 the crate was compiled for one FoundationDB release, chosen with a
+cargo feature (`fdb-7_1`, `fdb-7_3`, ...). There is now a single build and the
+features are gone.
+
+1. **Remove the features from `Cargo.toml`**: `fdb-5_1` to `fdb-7_4` and
+   `embedded-fdb-include`. Cargo refuses a feature that does not exist, so the
+   build tells you where they are. `uuid`, `num-bigint`, `trace` and `recipes`
+   are unchanged.
+
+   ```toml
+   # before
+   foundationdb = { version = "0.12", features = ["embedded-fdb-include", "fdb-7_1"] }
+   # after
+   foundationdb = "0.13"
+   ```
+
+2. **Pin the API version if the feature was older than the installed
+   library.** The feature also fixed the default API version: `fdb-7_1` meant
+   710, whatever library was installed. The default now follows the library
+   (730 next to a 7.3 library). To keep the behavior you had, select the old
+   value explicitly, as shown in
+   [Selecting the API version](#selecting-the-api-version).
+
+3. **Do not change the installed `libfdb_c`.** A library from 6.1 to 7.4 keeps
+   working. With `libfdb_c` 5.1, 5.2 or 6.0, stay on 0.12: these need the
+   Cluster API, which is gone, together with `Database::new_compat` and the
+   `Cluster` type. Use `Database::new` or `Database::default`.
+
+4. **Expect methods instead of compile errors.** Every method now exists in
+   every build. One that the installed library cannot serve fails at runtime
+   with error 2108, or 2004 for the special key space reads (see
+   [Methods that need a recent library](#methods-that-need-a-recent-library)),
+   where it used not to compile.
+
+5. **Simulation workloads** (`foundationdb-simulation`): remove `fdb-7_1`,
+   `fdb-7_3`, `cpp-abi` and `fdb-docker`. Only the C workload ABI remains, which
+   needs `fdbserver` 7.4.6 or newer and `useCAPI = true` in the test file.
+   Workloads for `fdbserver` 7.1 and 7.3 stay on the previous release of
+   `foundationdb-simulation`.
+
+6. **`foundationdb-sys` users**: the functions newer than 6.1 are no longer
+   `extern` declarations. Get them through `foundationdb_sys::late`, which
+   returns `None` when the loaded library does not have them.
+
 ## Errors and what they mean
 
 | Code | Name | Meaning here |

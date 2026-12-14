@@ -2,6 +2,7 @@
 //! the behavior it was written for. API selection is process-global, so this
 //! has its own test binary.
 use foundationdb::api::{self, FdbApiBuilder};
+use foundationdb::metrics::ConflictKeys;
 use foundationdb::{Database, FdbBindingError, FdbError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,4 +69,11 @@ async fn pinned_api_version_below_the_library() {
         .expect("the conflict is retried");
     assert!(metrics.transaction.retries >= 1);
     assert!(metrics.transaction.conflict_count >= 1);
+    // The read is skipped below 630, not attempted and reported as failed.
+    assert!(
+        metrics
+            .attempts
+            .iter()
+            .all(|attempt| matches!(attempt.conflicting_keys, ConflictKeys::NotRequested))
+    );
 }
