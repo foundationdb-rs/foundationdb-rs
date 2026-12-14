@@ -57,7 +57,8 @@ pub fn get_max_api_version() -> i32 {
 /// maximum the loaded `libfdb_c` supports.
 ///
 /// This is the API version selected by default, and the upper bound of
-/// [`FdbApiBuilder::set_runtime_version`].
+/// [`FdbApiBuilder::set_runtime_version`]. See the
+/// [API version and `libfdb_c` guide](crate::api#guide-api-version-and-libfdb_c-version).
 pub fn get_default_api_version() -> i32 {
     (fdb_sys::FDB_API_VERSION as i32).min(get_max_api_version())
 }
@@ -452,6 +453,10 @@ pub(crate) fn ensure_network_started() -> FdbResult<()> {
 
 /// A Builder with which different versions of the Fdb C API can be initialized
 ///
+/// Which version to select, and how it relates to the installed `libfdb_c` and to
+/// the cluster, is explained in the
+/// [API version and `libfdb_c` guide](crate::api#guide-api-version-and-libfdb_c-version).
+///
 /// ```
 /// foundationdb::api::FdbApiBuilder::default().build().expect("fdb api initialized");
 /// ```
@@ -471,6 +476,7 @@ impl FdbApiBuilder {
     /// the newest version supported by both these bindings and the loaded `libfdb_c`.
     /// Because that default follows the installed library, an application that wants the
     /// same behavior across `libfdb_c` upgrades should set its version explicitly.
+    /// See the [API version and `libfdb_c` guide](crate::api#guide-api-version-and-libfdb_c-version).
     /// Language bindings which themselves expose API versioning will usually pass the version requested by the application.
     pub fn set_runtime_version(mut self, version: i32) -> Self {
         self.runtime_version = version;
