@@ -30,7 +30,8 @@ is selected at runtime, as for the official bindings.
   or the one set with `FdbApiBuilder::set_runtime_version`.
 - Simulation workloads (`foundationdb-simulation`): `fdbserver` 7.4.6 or newer.
 
-Details are in the [foundationdb's README](foundationdb/README.md#supported-foundationdb-versions).
+Details are in the [foundationdb's README](foundationdb/README.md#supported-foundationdb-versions), and the
+[API version and `libfdb_c` guide](foundationdb/docs/api-version.md) explains how to set them up.
 
 ## Supported platforms
 

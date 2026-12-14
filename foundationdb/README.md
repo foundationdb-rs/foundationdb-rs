@@ -73,6 +73,11 @@ There is a single build of the crate, as for the official bindings: it embeds th
 | API version                  | By default the newest supported by both the crate and the installed library (740 with a 7.4 library). The default follows the installed library: pin it with `FdbApiBuilder::set_runtime_version` to keep the same behavior when `libfdb_c` is upgraded. |
 | Clusters of another version than the installed `libfdb_c` | Through the [multi-version client](https://apple.github.io/foundationdb/api-general.html#multi-version-client): load the older client library with the `ExternalClientLibrary` or `ExternalClientDirectory` network option and select an API version that it supports. |
 
+The [API version and `libfdb_c` guide](https://docs.rs/foundationdb/latest/foundationdb/api/index.html#guide-api-version-and-libfdb_c-version)
+([source](https://github.com/foundationdb-rs/foundationdb-rs/blob/main/foundationdb/docs/api-version.md))
+explains what each version controls and how to set them up: pinning the API version, upgrading a
+cluster without stopping the application, reaching clusters of several versions.
+
 ### Exposed features
 
 | Features               | Notes                                                                          |
