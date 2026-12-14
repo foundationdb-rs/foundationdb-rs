@@ -40,3 +40,14 @@ async fn test_get_main_thread_busyness() -> foundationdb::FdbResult<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn test_selected_api_version() -> foundationdb::FdbResult<()> {
+    let _db = common::database().await?;
+    // The tests never select a version, so the crate selected its default.
+    assert_eq!(
+        foundationdb::api::get_selected_api_version(),
+        Some(foundationdb::api::get_default_api_version())
+    );
+    Ok(())
+}

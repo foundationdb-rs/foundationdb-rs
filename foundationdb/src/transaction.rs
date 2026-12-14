@@ -35,6 +35,9 @@ use futures::{
 
 const METADATA_VERSION_KEY: &[u8] = b"\xff/metadataVersion";
 
+/// `key_outside_legal_range`
+const KEY_OUTSIDE_LEGAL_RANGE: i32 = 2004;
+
 /// Special keyspace prefix for conflicting keys.
 const CONFLICTING_KEYS_PREFIX: &[u8] = b"\xff\xff/transaction/conflicting_keys/";
 // Matches C++ SystemData.cpp conflictingKeysRange end key.
@@ -1830,8 +1833,9 @@ impl Transaction {
     /// [`TransactionOption::ReportConflictingKeys`](crate::options::TransactionOption::ReportConflictingKeys)
     /// was not set.
     ///
-    /// Requires FoundationDB 6.3 or later: the special keyspace does not exist on
-    /// older versions, where this read fails with error 2004 (`key_outside_legal_range`).
+    /// Requires API version 630 or later, so a `libfdb_c` 6.3 or newer: the special
+    /// keyspace is not served below, where this read fails with error 2004
+    /// (`key_outside_legal_range`) and leaves the transaction untouched.
     ///
     /// Only complete ranges are returned. A begin marker whose end marker never
     /// arrives is dropped, identically in debug and release builds.
@@ -1865,8 +1869,9 @@ impl Transaction {
     ///
     /// Only complete ranges are returned, see [`conflicting_keys`](Self::conflicting_keys).
     ///
-    /// Requires FoundationDB 6.3 or later: the special keyspace does not exist on
-    /// older versions, where this read fails with error 2004 (`key_outside_legal_range`).
+    /// Requires API version 630 or later, so a `libfdb_c` 6.3 or newer: the special
+    /// keyspace is not served below, where this read fails with error 2004
+    /// (`key_outside_legal_range`) and leaves the transaction untouched.
     ///
     /// # Errors
     ///
@@ -1897,8 +1902,9 @@ impl Transaction {
     ///
     /// Only complete ranges are returned, see [`conflicting_keys`](Self::conflicting_keys).
     ///
-    /// Requires FoundationDB 6.3 or later: the special keyspace does not exist on
-    /// older versions, where this read fails with error 2004 (`key_outside_legal_range`).
+    /// Requires API version 630 or later, so a `libfdb_c` 6.3 or newer: the special
+    /// keyspace is not served below, where this read fails with error 2004
+    /// (`key_outside_legal_range`) and leaves the transaction untouched.
     ///
     /// # Errors
     ///
@@ -1921,6 +1927,16 @@ impl Transaction {
         prefix: &[u8],
         end: &[u8],
     ) -> FdbResult<Vec<ConflictRange>> {
+        // The `\xff\xff` special keyspace is only served from API version 630.
+        // Below, the client library answers 2004 before a commit, but once a
+        // commit was attempted it answers 2017 (`used_during_commit`) and puts
+        // the transaction in that error state, which breaks the `on_error`
+        // that follows. So the read is refused here, without touching the
+        // transaction.
+        if crate::api::get_selected_api_version().is_some_and(|version| version < 630) {
+            return Err(FdbError::from_code(KEY_OUTSIDE_LEGAL_RANGE));
+        }
+
         let mut parser = ConflictRangeParser::new(prefix);
         let mut next = Some(RangeOption::from((prefix, end)));
         let mut iteration = 1;

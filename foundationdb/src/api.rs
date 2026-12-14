@@ -13,31 +13,9 @@
 //! - [API versioning](https://apple.github.io/foundationdb/api-c.html#api-versioning)
 //! - [Network](https://apple.github.io/foundationdb/api-c.html#network)
 //!
-//! # API version
-//!
-//! There is a single build of the crate and the API version is selected at
-//! runtime. When nothing selects one, the default is
-//! [`get_default_api_version`]: the newest version supported by both the crate
-//! and the installed `libfdb_c` (740 with a 7.4 library, 710 with a 7.1 one).
-//!
-//! <div class="warning">
-//!
-//! The default follows the installed library, so upgrading `libfdb_c` can change
-//! the behavior the client provides. To keep it stable across upgrades, pin the
-//! version before creating any [`crate::Database`]:
-//!
-//! ```no_run
-//! let _ = foundationdb::api::FdbApiBuilder::default()
-//!     .set_runtime_version(730)
-//!     .build()
-//!     .expect("fdb api initialized");
-//! ```
-//!
-//! </div>
-//!
-//! A cluster of another version than the installed `libfdb_c` is reached through
-//! the [multi-version client](https://apple.github.io/foundationdb/api-general.html#multi-version-client),
-//! with an API version that the older client library supports too.
+//! How the API version, the installed `libfdb_c` and the version of the cluster
+//! relate, and how to set them up, is explained in the
+//! [guide at the end of this page](#guide-api-version-and-libfdb_c-version).
 //!
 //! The network lifecycle is tracked by a process-global state machine
 //! (`Uninitialized -> ApiVersionSelected -> Running -> Stopped`). Booting is safe
@@ -57,6 +35,8 @@
 //! [`crate::Database`] handles, then call [`stop_network`] yourself.
 //!
 //! </div>
+//!
+#![doc = include_str!("../docs/api-version.md")]
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -80,6 +60,18 @@ pub fn get_max_api_version() -> i32 {
 /// [`FdbApiBuilder::set_runtime_version`].
 pub fn get_default_api_version() -> i32 {
     (fdb_sys::FDB_API_VERSION as i32).min(get_max_api_version())
+}
+
+/// Returns the API version this crate selected for the process, or `None` when
+/// it did not select one yet (nothing was booted, no [`crate::Database`] was
+/// created) or when the application selected it by calling the C API itself.
+pub fn get_selected_api_version() -> Option<i32> {
+    match &*lock_network() {
+        NetworkLifecycle::Uninitialized => None,
+        NetworkLifecycle::ApiVersionSelected { api_version }
+        | NetworkLifecycle::Running { api_version, .. }
+        | NetworkLifecycle::Stopped { api_version } => Some(*api_version),
+    }
 }
 
 // FDB C error codes used by the lifecycle state machine

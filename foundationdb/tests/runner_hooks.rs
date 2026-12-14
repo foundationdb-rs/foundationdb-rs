@@ -29,12 +29,12 @@ async fn test_happy_path_instrumented() -> FdbResult<()> {
 /// conflicting keys of the conflicted attempt are populated when
 /// ReportConflictingKeys is enabled.
 ///
-/// ReportConflictingKeys (option 712) was added in FDB 6.3.
+/// ReportConflictingKeys (option 712) and the special keyspace it feeds were
+/// added in FDB 6.3. Below, the run must still retry the conflict and succeed,
+/// without conflicting keys.
 #[tokio::test]
 async fn test_conflict_reports_in_metrics() -> FdbResult<()> {
-    if !common::fdb_at_least(630) {
-        return Ok(());
-    }
+    let has_conflicting_keys = common::fdb_at_least(630);
     let db = common::database().await?;
     let attempt = Arc::new(AtomicU64::new(0));
 
@@ -45,7 +45,9 @@ async fn test_conflict_reports_in_metrics() -> FdbResult<()> {
                 let current = attempt.fetch_add(1, Ordering::SeqCst);
 
                 // Enable conflict reporting
-                trx.set_option(options::TransactionOption::ReportConflictingKeys)?;
+                if has_conflicting_keys {
+                    trx.set_option(options::TransactionOption::ReportConflictingKeys)?;
+                }
 
                 // Read a key to establish read conflict range
                 let _ = trx.get(b"test_conflict_metrics_key", false).await?;
@@ -72,6 +74,15 @@ async fn test_conflict_reports_in_metrics() -> FdbResult<()> {
     assert!(metrics.transaction.retries >= 1);
     // Should have recorded at least one conflict
     assert!(metrics.transaction.conflict_count >= 1);
+    if !has_conflicting_keys {
+        assert!(
+            metrics
+                .attempts
+                .iter()
+                .all(|attempt| attempt.conflicting_keys.ranges().is_empty())
+        );
+        return Ok(());
+    }
     // Conflicting keys should be populated on the attempt that conflicted
     assert!(
         metrics
