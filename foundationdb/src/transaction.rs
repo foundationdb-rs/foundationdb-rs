@@ -1830,8 +1830,8 @@ impl Transaction {
     /// [`TransactionOption::ReportConflictingKeys`](crate::options::TransactionOption::ReportConflictingKeys)
     /// was not set.
     ///
-    /// Requires API version 630 or later: the special keyspace does not exist on
-    /// older versions, where this read fails.
+    /// Requires FoundationDB 6.3 or later: the special keyspace does not exist on
+    /// older versions, where this read fails with error 2004 (`key_outside_legal_range`).
     ///
     /// Only complete ranges are returned. A begin marker whose end marker never
     /// arrives is dropped, identically in debug and release builds.
@@ -1865,6 +1865,9 @@ impl Transaction {
     ///
     /// Only complete ranges are returned, see [`conflicting_keys`](Self::conflicting_keys).
     ///
+    /// Requires FoundationDB 6.3 or later: the special keyspace does not exist on
+    /// older versions, where this read fails with error 2004 (`key_outside_legal_range`).
+    ///
     /// # Errors
     ///
     /// Returns an `FdbError` if the special keyspace read fails.
@@ -1893,6 +1896,9 @@ impl Transaction {
     /// consume the [client budget](Self::set_client_budget).
     ///
     /// Only complete ranges are returned, see [`conflicting_keys`](Self::conflicting_keys).
+    ///
+    /// Requires FoundationDB 6.3 or later: the special keyspace does not exist on
+    /// older versions, where this read fails with error 2004 (`key_outside_legal_range`).
     ///
     /// # Errors
     ///
