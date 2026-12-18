@@ -124,53 +124,77 @@
 <a href=#124 id=124 data-nosnippet>124</a>        <span class="doccomment">/// `fdb_database_get_main_thread_busyness`, provided by `libfdb_c` 7.0 and newer.
 <a href=#125 id=125 data-nosnippet>125</a>        </span><span class="kw">fn </span>fdb_database_get_main_thread_busyness(db: <span class="kw-2">*mut </span>FDBDatabase) -&gt; f64;
 <a href=#126 id=126 data-nosnippet>126</a>
-<a href=#127 id=127 data-nosnippet>127</a>        <span class="doccomment">/// `fdb_future_get_key_array`, provided by `libfdb_c` 7.0 and newer.
-<a href=#128 id=128 data-nosnippet>128</a>        </span><span class="kw">fn </span>fdb_future_get_key_array(
-<a href=#129 id=129 data-nosnippet>129</a>            f: <span class="kw-2">*mut </span>FDBFuture,
-<a href=#130 id=130 data-nosnippet>130</a>            out_key_array: <span class="kw-2">*mut *const </span>FDBKey,
-<a href=#131 id=131 data-nosnippet>131</a>            out_count: <span class="kw-2">*mut </span>i32,
-<a href=#132 id=132 data-nosnippet>132</a>        ) -&gt; fdb_error_t;
-<a href=#133 id=133 data-nosnippet>133</a>
-<a href=#134 id=134 data-nosnippet>134</a>        <span class="doccomment">/// `fdb_transaction_get_range_split_points`, provided by `libfdb_c` 7.0 and newer.
-<a href=#135 id=135 data-nosnippet>135</a>        </span><span class="kw">fn </span>fdb_transaction_get_range_split_points(
-<a href=#136 id=136 data-nosnippet>136</a>            tr: <span class="kw-2">*mut </span>FDBTransaction,
-<a href=#137 id=137 data-nosnippet>137</a>            begin_key_name: <span class="kw-2">*const </span>u8,
-<a href=#138 id=138 data-nosnippet>138</a>            begin_key_name_length: i32,
-<a href=#139 id=139 data-nosnippet>139</a>            end_key_name: <span class="kw-2">*const </span>u8,
-<a href=#140 id=140 data-nosnippet>140</a>            end_key_name_length: i32,
-<a href=#141 id=141 data-nosnippet>141</a>            chunk_size: i64,
-<a href=#142 id=142 data-nosnippet>142</a>        ) -&gt; <span class="kw-2">*mut </span>FDBFuture;
-<a href=#143 id=143 data-nosnippet>143</a>
-<a href=#144 id=144 data-nosnippet>144</a>        <span class="doccomment">/// `fdb_future_get_mappedkeyvalue_array`, provided by `libfdb_c` 7.1 and newer.
-<a href=#145 id=145 data-nosnippet>145</a>        </span><span class="kw">fn </span>fdb_future_get_mappedkeyvalue_array(
-<a href=#146 id=146 data-nosnippet>146</a>            f: <span class="kw-2">*mut </span>FDBFuture,
-<a href=#147 id=147 data-nosnippet>147</a>            out_kv: <span class="kw-2">*mut *const </span>FDBMappedKeyValue,
-<a href=#148 id=148 data-nosnippet>148</a>            out_count: <span class="kw-2">*mut </span>i32,
-<a href=#149 id=149 data-nosnippet>149</a>            out_more: <span class="kw-2">*mut </span>fdb_bool_t,
-<a href=#150 id=150 data-nosnippet>150</a>        ) -&gt; fdb_error_t;
-<a href=#151 id=151 data-nosnippet>151</a>
-<a href=#152 id=152 data-nosnippet>152</a>        <span class="doccomment">/// `fdb_transaction_get_mapped_range`, provided by `libfdb_c` 7.1 and newer.
-<a href=#153 id=153 data-nosnippet>153</a>        </span><span class="kw">fn </span>fdb_transaction_get_mapped_range(
-<a href=#154 id=154 data-nosnippet>154</a>            tr: <span class="kw-2">*mut </span>FDBTransaction,
-<a href=#155 id=155 data-nosnippet>155</a>            begin_key_name: <span class="kw-2">*const </span>u8,
-<a href=#156 id=156 data-nosnippet>156</a>            begin_key_name_length: i32,
-<a href=#157 id=157 data-nosnippet>157</a>            begin_or_equal: fdb_bool_t,
-<a href=#158 id=158 data-nosnippet>158</a>            begin_offset: i32,
-<a href=#159 id=159 data-nosnippet>159</a>            end_key_name: <span class="kw-2">*const </span>u8,
-<a href=#160 id=160 data-nosnippet>160</a>            end_key_name_length: i32,
-<a href=#161 id=161 data-nosnippet>161</a>            end_or_equal: fdb_bool_t,
-<a href=#162 id=162 data-nosnippet>162</a>            end_offset: i32,
-<a href=#163 id=163 data-nosnippet>163</a>            mapper_name: <span class="kw-2">*const </span>u8,
-<a href=#164 id=164 data-nosnippet>164</a>            mapper_name_length: i32,
-<a href=#165 id=165 data-nosnippet>165</a>            limit: i32,
-<a href=#166 id=166 data-nosnippet>166</a>            target_bytes: i32,
-<a href=#167 id=167 data-nosnippet>167</a>            mode: FDBStreamingMode,
-<a href=#168 id=168 data-nosnippet>168</a>            iteration: i32,
-<a href=#169 id=169 data-nosnippet>169</a>            snapshot: fdb_bool_t,
-<a href=#170 id=170 data-nosnippet>170</a>            reverse: fdb_bool_t,
-<a href=#171 id=171 data-nosnippet>171</a>        ) -&gt; <span class="kw-2">*mut </span>FDBFuture;
-<a href=#172 id=172 data-nosnippet>172</a>
-<a href=#173 id=173 data-nosnippet>173</a>        <span class="doccomment">/// `fdb_database_get_client_status`, provided by `libfdb_c` 7.3 and newer.
-<a href=#174 id=174 data-nosnippet>174</a>        </span><span class="kw">fn </span>fdb_database_get_client_status(db: <span class="kw-2">*mut </span>FDBDatabase) -&gt; <span class="kw-2">*mut </span>FDBFuture;
-<a href=#175 id=175 data-nosnippet>175</a>    }
-<a href=#176 id=176 data-nosnippet>176</a>}</code></pre></div></section></main></body></html>
+<a href=#127 id=127 data-nosnippet>127</a>        <span class="doccomment">/// `fdb_future_get_uint64`, provided by `libfdb_c` 7.0 and newer.
+<a href=#128 id=128 data-nosnippet>128</a>        </span><span class="kw">fn </span>fdb_future_get_uint64(f: <span class="kw-2">*mut </span>FDBFuture, out: <span class="kw-2">*mut </span>u64) -&gt; fdb_error_t;
+<a href=#129 id=129 data-nosnippet>129</a>
+<a href=#130 id=130 data-nosnippet>130</a>        <span class="doccomment">/// `fdb_database_get_server_protocol`, provided by `libfdb_c` 7.0 and newer.
+<a href=#131 id=131 data-nosnippet>131</a>        </span><span class="kw">fn </span>fdb_database_get_server_protocol(
+<a href=#132 id=132 data-nosnippet>132</a>            db: <span class="kw-2">*mut </span>FDBDatabase,
+<a href=#133 id=133 data-nosnippet>133</a>            expected_version: u64,
+<a href=#134 id=134 data-nosnippet>134</a>        ) -&gt; <span class="kw-2">*mut </span>FDBFuture;
+<a href=#135 id=135 data-nosnippet>135</a>
+<a href=#136 id=136 data-nosnippet>136</a>        <span class="doccomment">/// `fdb_future_get_key_array`, provided by `libfdb_c` 7.0 and newer.
+<a href=#137 id=137 data-nosnippet>137</a>        </span><span class="kw">fn </span>fdb_future_get_key_array(
+<a href=#138 id=138 data-nosnippet>138</a>            f: <span class="kw-2">*mut </span>FDBFuture,
+<a href=#139 id=139 data-nosnippet>139</a>            out_key_array: <span class="kw-2">*mut *const </span>FDBKey,
+<a href=#140 id=140 data-nosnippet>140</a>            out_count: <span class="kw-2">*mut </span>i32,
+<a href=#141 id=141 data-nosnippet>141</a>        ) -&gt; fdb_error_t;
+<a href=#142 id=142 data-nosnippet>142</a>
+<a href=#143 id=143 data-nosnippet>143</a>        <span class="doccomment">/// `fdb_transaction_get_range_split_points`, provided by `libfdb_c` 7.0 and newer.
+<a href=#144 id=144 data-nosnippet>144</a>        </span><span class="kw">fn </span>fdb_transaction_get_range_split_points(
+<a href=#145 id=145 data-nosnippet>145</a>            tr: <span class="kw-2">*mut </span>FDBTransaction,
+<a href=#146 id=146 data-nosnippet>146</a>            begin_key_name: <span class="kw-2">*const </span>u8,
+<a href=#147 id=147 data-nosnippet>147</a>            begin_key_name_length: i32,
+<a href=#148 id=148 data-nosnippet>148</a>            end_key_name: <span class="kw-2">*const </span>u8,
+<a href=#149 id=149 data-nosnippet>149</a>            end_key_name_length: i32,
+<a href=#150 id=150 data-nosnippet>150</a>            chunk_size: i64,
+<a href=#151 id=151 data-nosnippet>151</a>        ) -&gt; <span class="kw-2">*mut </span>FDBFuture;
+<a href=#152 id=152 data-nosnippet>152</a>
+<a href=#153 id=153 data-nosnippet>153</a>        <span class="doccomment">/// `fdb_future_get_mappedkeyvalue_array`, provided by `libfdb_c` 7.1 and newer.
+<a href=#154 id=154 data-nosnippet>154</a>        </span><span class="kw">fn </span>fdb_future_get_mappedkeyvalue_array(
+<a href=#155 id=155 data-nosnippet>155</a>            f: <span class="kw-2">*mut </span>FDBFuture,
+<a href=#156 id=156 data-nosnippet>156</a>            out_kv: <span class="kw-2">*mut *const </span>FDBMappedKeyValue,
+<a href=#157 id=157 data-nosnippet>157</a>            out_count: <span class="kw-2">*mut </span>i32,
+<a href=#158 id=158 data-nosnippet>158</a>            out_more: <span class="kw-2">*mut </span>fdb_bool_t,
+<a href=#159 id=159 data-nosnippet>159</a>        ) -&gt; fdb_error_t;
+<a href=#160 id=160 data-nosnippet>160</a>
+<a href=#161 id=161 data-nosnippet>161</a>        <span class="doccomment">/// `fdb_transaction_get_mapped_range`, provided by `libfdb_c` 7.1 and newer.
+<a href=#162 id=162 data-nosnippet>162</a>        </span><span class="kw">fn </span>fdb_transaction_get_mapped_range(
+<a href=#163 id=163 data-nosnippet>163</a>            tr: <span class="kw-2">*mut </span>FDBTransaction,
+<a href=#164 id=164 data-nosnippet>164</a>            begin_key_name: <span class="kw-2">*const </span>u8,
+<a href=#165 id=165 data-nosnippet>165</a>            begin_key_name_length: i32,
+<a href=#166 id=166 data-nosnippet>166</a>            begin_or_equal: fdb_bool_t,
+<a href=#167 id=167 data-nosnippet>167</a>            begin_offset: i32,
+<a href=#168 id=168 data-nosnippet>168</a>            end_key_name: <span class="kw-2">*const </span>u8,
+<a href=#169 id=169 data-nosnippet>169</a>            end_key_name_length: i32,
+<a href=#170 id=170 data-nosnippet>170</a>            end_or_equal: fdb_bool_t,
+<a href=#171 id=171 data-nosnippet>171</a>            end_offset: i32,
+<a href=#172 id=172 data-nosnippet>172</a>            mapper_name: <span class="kw-2">*const </span>u8,
+<a href=#173 id=173 data-nosnippet>173</a>            mapper_name_length: i32,
+<a href=#174 id=174 data-nosnippet>174</a>            limit: i32,
+<a href=#175 id=175 data-nosnippet>175</a>            target_bytes: i32,
+<a href=#176 id=176 data-nosnippet>176</a>            mode: FDBStreamingMode,
+<a href=#177 id=177 data-nosnippet>177</a>            iteration: i32,
+<a href=#178 id=178 data-nosnippet>178</a>            snapshot: fdb_bool_t,
+<a href=#179 id=179 data-nosnippet>179</a>            reverse: fdb_bool_t,
+<a href=#180 id=180 data-nosnippet>180</a>        ) -&gt; <span class="kw-2">*mut </span>FDBFuture;
+<a href=#181 id=181 data-nosnippet>181</a>
+<a href=#182 id=182 data-nosnippet>182</a>        <span class="doccomment">/// `fdb_database_get_client_status`, provided by `libfdb_c` 7.3 and newer.
+<a href=#183 id=183 data-nosnippet>183</a>        </span><span class="kw">fn </span>fdb_database_get_client_status(db: <span class="kw-2">*mut </span>FDBDatabase) -&gt; <span class="kw-2">*mut </span>FDBFuture;
+<a href=#184 id=184 data-nosnippet>184</a>
+<a href=#185 id=185 data-nosnippet>185</a>        <span class="doccomment">/// `fdb_create_database_from_connection_string`, provided by `libfdb_c` 7.3 and newer.
+<a href=#186 id=186 data-nosnippet>186</a>        </span><span class="kw">fn </span>fdb_create_database_from_connection_string(
+<a href=#187 id=187 data-nosnippet>187</a>            connection_string: <span class="kw-2">*const </span>std::ffi::c_char,
+<a href=#188 id=188 data-nosnippet>188</a>            out_database: <span class="kw-2">*mut *mut </span>FDBDatabase,
+<a href=#189 id=189 data-nosnippet>189</a>        ) -&gt; fdb_error_t;
+<a href=#190 id=190 data-nosnippet>190</a>
+<a href=#191 id=191 data-nosnippet>191</a>        <span class="doccomment">/// `fdb_future_get_double`, provided by `libfdb_c` 7.3 and newer.
+<a href=#192 id=192 data-nosnippet>192</a>        </span><span class="kw">fn </span>fdb_future_get_double(f: <span class="kw-2">*mut </span>FDBFuture, out: <span class="kw-2">*mut </span>f64) -&gt; fdb_error_t;
+<a href=#193 id=193 data-nosnippet>193</a>
+<a href=#194 id=194 data-nosnippet>194</a>        <span class="doccomment">/// `fdb_transaction_get_tag_throttled_duration`, provided by `libfdb_c` 7.3 and newer.
+<a href=#195 id=195 data-nosnippet>195</a>        </span><span class="kw">fn </span>fdb_transaction_get_tag_throttled_duration(tr: <span class="kw-2">*mut </span>FDBTransaction) -&gt; <span class="kw-2">*mut </span>FDBFuture;
+<a href=#196 id=196 data-nosnippet>196</a>
+<a href=#197 id=197 data-nosnippet>197</a>        <span class="doccomment">/// `fdb_transaction_get_total_cost`, provided by `libfdb_c` 7.3 and newer.
+<a href=#198 id=198 data-nosnippet>198</a>        </span><span class="kw">fn </span>fdb_transaction_get_total_cost(tr: <span class="kw-2">*mut </span>FDBTransaction) -&gt; <span class="kw-2">*mut </span>FDBFuture;
+<a href=#199 id=199 data-nosnippet>199</a>    }
+<a href=#200 id=200 data-nosnippet>200</a>}</code></pre></div></section></main></body></html>
