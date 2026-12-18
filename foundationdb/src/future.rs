@@ -191,6 +191,12 @@ pub struct FdbSlice {
 unsafe impl Sync for FdbSlice {}
 unsafe impl Send for FdbSlice {}
 
+impl fmt::Debug for FdbSlice {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        crate::tuple::Bytes::from(self.deref()).fmt(f)
+    }
+}
+
 impl Deref for FdbSlice {
     type Target = [u8];
     fn deref(&self) -> &Self::Target {
@@ -245,6 +251,12 @@ pub struct FdbAddresses {
 unsafe impl Sync for FdbAddresses {}
 unsafe impl Send for FdbAddresses {}
 
+impl fmt::Debug for FdbAddresses {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 impl TryFrom<FdbFutureHandle> for FdbAddresses {
     type Error = FdbError;
 
@@ -290,6 +302,16 @@ pub struct FdbAddress {
     c_str: *const c_char,
 }
 
+// Only ever reached by reference, through the type owning the future. Safe because the data
+// points to memory owned by the future, which is immutable once the future is ready.
+unsafe impl Sync for FdbAddress {}
+
+impl fmt::Debug for FdbAddress {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.deref().fmt(f)
+    }
+}
+
 impl Deref for FdbAddress {
     type Target = CStr;
 
@@ -312,6 +334,12 @@ pub struct FdbValues {
 }
 unsafe impl Sync for FdbValues {}
 unsafe impl Send for FdbValues {}
+
+impl fmt::Debug for FdbValues {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
 
 impl FdbValues {
     /// `true` if there is another range after this one
@@ -391,6 +419,14 @@ pub struct FdbValuesIter {
 }
 
 unsafe impl Send for FdbValuesIter {}
+unsafe impl Sync for FdbValuesIter {}
+
+impl fmt::Debug for FdbValuesIter {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let remaining = &from_raw_fdb_slice(self.keyvalues, self.len as usize)[self.pos as usize..];
+        f.debug_list().entries(remaining).finish()
+    }
+}
 
 impl Iterator for FdbValuesIter {
     type Item = FdbValue;
@@ -461,6 +497,7 @@ pub struct FdbValue {
 }
 
 unsafe impl Send for FdbValue {}
+unsafe impl Sync for FdbValue {}
 
 impl Deref for FdbValue {
     type Target = FdbKeyValue;
@@ -495,6 +532,10 @@ impl fmt::Debug for FdbValue {
 /// slice that gave you access to it.
 #[repr(C, packed)]
 pub struct FdbKeyValue(fdb_sys::FDBKeyValue);
+
+// Only ever reached by reference, through the type owning the future. Safe because the data
+// points to memory owned by the future, which is immutable once the future is ready.
+unsafe impl Sync for FdbKeyValue {}
 
 impl FdbKeyValue {
     /// key

@@ -26,6 +26,12 @@ pub struct FdbKeys {
 unsafe impl Sync for FdbKeys {}
 unsafe impl Send for FdbKeys {}
 
+impl fmt::Debug for FdbKeys {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 impl TryFrom<FdbFutureHandle> for FdbKeys {
     type Error = FdbError;
 
@@ -80,6 +86,19 @@ pub struct FdbKeysIter {
 // Safe because the keys point to memory owned by the future, which is immutable once the
 // future is ready, and `FdbFutureHandle` is `Send + Sync`.
 unsafe impl Send for FdbKeysIter {}
+unsafe impl Sync for FdbKeysIter {}
+
+impl FdbKeysIter {
+    fn remaining(&self) -> &[FdbKey] {
+        &from_raw_fdb_slice(self.keys, self.len as usize)[self.pos as usize..]
+    }
+}
+
+impl fmt::Debug for FdbKeysIter {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.remaining()).finish()
+    }
+}
 
 impl Iterator for FdbKeysIter {
     type Item = FdbRowKey;
@@ -114,6 +133,34 @@ impl Iterator for FdbKeysIter {
     }
 }
 
+impl ExactSizeIterator for FdbKeysIter {
+    #[inline]
+    fn len(&self) -> usize {
+        (self.len - self.pos) as usize
+    }
+}
+
+impl DoubleEndedIterator for FdbKeysIter {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.nth_back(0)
+    }
+
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        if n < self.len() {
+            self.len -= 1 + n as i32;
+            // safe because len < original len
+            let row_key = unsafe { self.keys.add(self.len as usize) };
+            Some(FdbRowKey {
+                _f: self.f.clone(),
+                row_key,
+            })
+        } else {
+            self.pos = self.len;
+            None
+        }
+    }
+}
+
 impl IntoIterator for FdbKeys {
     type Item = FdbRowKey;
     type IntoIter = FdbKeysIter;
@@ -138,6 +185,7 @@ pub struct FdbRowKey {
 
 // Safe for the same reason as `FdbKeysIter`.
 unsafe impl Send for FdbRowKey {}
+unsafe impl Sync for FdbRowKey {}
 
 impl Deref for FdbRowKey {
     type Target = FdbKey;
@@ -169,6 +217,10 @@ impl fmt::Debug for FdbRowKey {
 /// An FdbKey, owned by a FoundationDB Future
 pub struct FdbKey(fdb_sys::FDBKey);
 
+// Only ever reached by reference, through the type owning the future. Safe because the data
+// points to memory owned by the future, which is immutable once the future is ready.
+unsafe impl Sync for FdbKey {}
+
 impl FdbKey {
     /// retrieves the associated key
     pub fn key(&self) -> &[u8] {
@@ -193,26 +245,54 @@ impl fmt::Debug for FdbKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::future::{
+        FdbAddress, FdbAddresses, FdbKeyValue, FdbSlice, FdbValue, FdbValues, FdbValuesIter,
+    };
+    use crate::mapped_key_values::{
+        FdbMappedKeyValue, FdbMappedValue, FdbMappedValuesIter, MappedKeyValues,
+    };
 
-    fn assert_send<T: Send>() {}
+    fn assert_send_sync<T: Send + Sync>() {}
+    fn assert_sync<T: Sync>() {}
 
+    // Every type exposing memory owned by an FDB future is `Send + Sync` (element types, only
+    // reachable by reference, are `Sync`), so results can be held across an `.await` in a
+    // future given to a multi-threaded executor.
     #[test]
-    fn keys_types_are_send() {
-        assert_send::<FdbKeys>();
-        assert_send::<FdbKeysIter>();
-        assert_send::<FdbRowKey>();
+    fn future_result_types_are_send_and_sync() {
+        assert_send_sync::<FdbKeys>();
+        assert_send_sync::<FdbKeysIter>();
+        assert_send_sync::<FdbRowKey>();
+        assert_sync::<FdbKey>();
+        assert_send_sync::<FdbSlice>();
+        assert_send_sync::<FdbAddresses>();
+        assert_sync::<FdbAddress>();
+        assert_send_sync::<FdbValues>();
+        assert_send_sync::<FdbValuesIter>();
+        assert_send_sync::<FdbValue>();
+        assert_sync::<FdbKeyValue>();
+        assert_send_sync::<MappedKeyValues>();
+        assert_send_sync::<FdbMappedValuesIter>();
+        assert_send_sync::<FdbMappedValue>();
+        assert_sync::<FdbMappedKeyValue>();
     }
 
-    // Holding the owning iterator across an `.await` must keep the future `Send`, so that it
-    // can be given to a multi-threaded executor.
+    fn require_send<F: std::future::Future + Send>(_: F) {}
+
+    // Iterating by value or by reference across an `.await` keeps the future `Send`.
     #[allow(dead_code)]
-    fn iterating_keys_across_await_is_send(keys: FdbKeys) {
+    fn iterating_keys_across_await_is_send(owned: FdbKeys, borrowed: FdbKeys) {
         async fn consume(keys: FdbKeys) {
             for key in keys {
                 std::future::ready(key.key().len()).await;
             }
         }
-        fn require_send<F: std::future::Future + Send>(_: F) {}
-        require_send(consume(keys));
+        async fn borrow(keys: FdbKeys) {
+            for key in &keys {
+                std::future::ready(key.key().len()).await;
+            }
+        }
+        require_send(consume(owned));
+        require_send(borrow(borrowed));
     }
 }
