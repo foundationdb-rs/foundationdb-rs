@@ -34,6 +34,12 @@ pub struct MappedKeyValues {
 unsafe impl Sync for MappedKeyValues {}
 unsafe impl Send for MappedKeyValues {}
 
+impl fmt::Debug for MappedKeyValues {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 impl MappedKeyValues {
     /// `true` if there is another range after this one
     pub fn more(&self) -> bool {
@@ -71,6 +77,10 @@ impl TryFrom<FdbFutureHandle> for MappedKeyValues {
 #[repr(C, packed)]
 /// A KeyValue produced by a mapped operation, ownder by a Foundation Future.
 pub struct FdbMappedKeyValue(fdb_sys::FDBMappedKeyValue);
+
+// Only ever reached by reference, through the type owning the future. Safe because the data
+// points to memory owned by the future, which is immutable once the future is ready.
+unsafe impl Sync for FdbMappedKeyValue {}
 
 impl PartialEq for FdbMappedKeyValue {
     fn eq(&self, other: &Self) -> bool {
@@ -181,6 +191,7 @@ impl IntoIterator for MappedKeyValues {
 }
 
 unsafe impl Send for FdbMappedValue {}
+unsafe impl Sync for FdbMappedValue {}
 
 impl Deref for FdbMappedValue {
     type Target = FdbMappedKeyValue;
@@ -201,6 +212,11 @@ impl PartialEq for FdbMappedValue {
     }
 }
 impl Eq for FdbMappedValue {}
+impl fmt::Debug for FdbMappedValue {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.deref().fmt(f)
+    }
+}
 
 /// An iterator of mapped keyvalues owned by a foundationDB future
 pub struct FdbMappedValuesIter {
@@ -211,6 +227,15 @@ pub struct FdbMappedValuesIter {
 }
 
 unsafe impl Send for FdbMappedValuesIter {}
+unsafe impl Sync for FdbMappedValuesIter {}
+
+impl fmt::Debug for FdbMappedValuesIter {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let remaining =
+            &from_raw_fdb_slice(self.mapped_keyvalues, self.len as usize)[self.pos as usize..];
+        f.debug_list().entries(remaining).finish()
+    }
+}
 
 impl Iterator for FdbMappedValuesIter {
     type Item = FdbMappedValue;

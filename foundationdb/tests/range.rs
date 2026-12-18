@@ -293,8 +293,26 @@ async fn test_get_range_split_points() -> FdbResult<()> {
         .get_range_split_points(key_begin.as_bytes(), key_end.as_bytes(), 100)
         .await?;
     assert!(!splits.is_empty());
-    for split in splits {
-        eprintln!("split point: {:?}", split.key());
+    eprintln!("split points: {splits:?}");
+
+    // The owning iterator yields the same keys as the borrowed one, from both ends. Split points
+    // can change between calls, so everything is checked on this one result.
+    let borrowed: Vec<Vec<u8>> = splits.iter().map(|k| k.key().to_vec()).collect();
+    let to_vec = |k: foundationdb::fdb_keys::FdbRowKey| k.key().to_vec();
+
+    let mut iter = splits.into_iter();
+    assert_eq!(iter.len(), borrowed.len());
+    let first = iter.next().map(to_vec);
+    let last = iter.next_back().map(to_vec);
+    assert_eq!(first.as_ref(), borrowed.first());
+    if borrowed.len() > 1 {
+        assert_eq!(last.as_ref(), borrowed.last());
+        assert_eq!(iter.len(), borrowed.len() - 2);
+        let mut middle: Vec<Vec<u8>> = iter.rev().map(to_vec).collect();
+        middle.reverse();
+        assert_eq!(middle, borrowed[1..borrowed.len() - 1]);
+    } else {
+        assert!(last.is_none());
     }
     Ok(())
 }
