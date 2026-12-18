@@ -545,6 +545,34 @@ impl TryFrom<FdbFutureHandle> for i64 {
     }
 }
 
+impl TryFrom<FdbFutureHandle> for u64 {
+    type Error = FdbError;
+
+    fn try_from(f: FdbFutureHandle) -> FdbResult<Self> {
+        let mut value: u64 = 0;
+        // Provided by libfdb_c 7.0 and newer, like every C function returning
+        // such a future.
+        let get_uint64 =
+            fdb_sys::late::fdb_future_get_uint64().ok_or_else(error::unsupported_operation)?;
+        error::eval(unsafe { get_uint64(f.as_ptr(), &mut value) })?;
+        Ok(value)
+    }
+}
+
+impl TryFrom<FdbFutureHandle> for f64 {
+    type Error = FdbError;
+
+    fn try_from(f: FdbFutureHandle) -> FdbResult<Self> {
+        let mut value: f64 = 0.0;
+        // Provided by libfdb_c 7.3 and newer, like every C function returning
+        // such a future.
+        let get_double =
+            fdb_sys::late::fdb_future_get_double().ok_or_else(error::unsupported_operation)?;
+        error::eval(unsafe { get_double(f.as_ptr(), &mut value) })?;
+        Ok(value)
+    }
+}
+
 impl TryFrom<FdbFutureHandle> for () {
     type Error = FdbError;
     fn try_from(_f: FdbFutureHandle) -> FdbResult<Self> {

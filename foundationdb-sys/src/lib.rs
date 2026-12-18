@@ -124,6 +124,15 @@ pub mod late {
         /// `fdb_database_get_main_thread_busyness`, provided by `libfdb_c` 7.0 and newer.
         fn fdb_database_get_main_thread_busyness(db: *mut FDBDatabase) -> f64;
 
+        /// `fdb_future_get_uint64`, provided by `libfdb_c` 7.0 and newer.
+        fn fdb_future_get_uint64(f: *mut FDBFuture, out: *mut u64) -> fdb_error_t;
+
+        /// `fdb_database_get_server_protocol`, provided by `libfdb_c` 7.0 and newer.
+        fn fdb_database_get_server_protocol(
+            db: *mut FDBDatabase,
+            expected_version: u64,
+        ) -> *mut FDBFuture;
+
         /// `fdb_future_get_key_array`, provided by `libfdb_c` 7.0 and newer.
         fn fdb_future_get_key_array(
             f: *mut FDBFuture,
@@ -172,5 +181,20 @@ pub mod late {
 
         /// `fdb_database_get_client_status`, provided by `libfdb_c` 7.3 and newer.
         fn fdb_database_get_client_status(db: *mut FDBDatabase) -> *mut FDBFuture;
+
+        /// `fdb_create_database_from_connection_string`, provided by `libfdb_c` 7.3 and newer.
+        fn fdb_create_database_from_connection_string(
+            connection_string: *const std::ffi::c_char,
+            out_database: *mut *mut FDBDatabase,
+        ) -> fdb_error_t;
+
+        /// `fdb_future_get_double`, provided by `libfdb_c` 7.3 and newer.
+        fn fdb_future_get_double(f: *mut FDBFuture, out: *mut f64) -> fdb_error_t;
+
+        /// `fdb_transaction_get_tag_throttled_duration`, provided by `libfdb_c` 7.3 and newer.
+        fn fdb_transaction_get_tag_throttled_duration(tr: *mut FDBTransaction) -> *mut FDBFuture;
+
+        /// `fdb_transaction_get_total_cost`, provided by `libfdb_c` 7.3 and newer.
+        fn fdb_transaction_get_total_cost(tr: *mut FDBTransaction) -> *mut FDBFuture;
     }
 }

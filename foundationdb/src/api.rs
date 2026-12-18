@@ -52,6 +52,26 @@ pub fn get_max_api_version() -> i32 {
     unsafe { fdb_sys::fdb_get_max_api_version() }
 }
 
+/// Returns a description of the loaded `libfdb_c`: its release version, the
+/// source revision it was built from and its protocol version, separated by
+/// commas (for instance `7.4.6,<git hash>,fdb00b074000000`).
+///
+/// Useful in startup logs and bug reports. `libfdb_c` only knows it once the
+/// API version is selected: before that (nothing was booted, no
+/// [`crate::Database`] was created), this fails with error 2200
+/// (`api_version_unset`).
+pub fn get_client_version() -> FdbResult<&'static str> {
+    // Calling the C function before the API version is selected crashes.
+    if get_selected_api_version().is_none() {
+        return Err(FdbError::from_code(ERR_API_VERSION_UNSET));
+    }
+    // SAFETY: the API version is selected, and `fdb_get_client_version` then
+    // returns a NUL-terminated string with a static lifetime, owned by
+    // `libfdb_c`.
+    let version = unsafe { std::ffi::CStr::from_ptr(fdb_sys::fdb_get_client_version()) };
+    Ok(version.to_str().unwrap_or_default())
+}
+
 /// Returns the newest API version usable in this process: the one the
 /// bindings were built for (`foundationdb_sys::FDB_API_VERSION`), capped by the
 /// maximum the loaded `libfdb_c` supports.
