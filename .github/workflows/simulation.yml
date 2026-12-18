@@ -19,6 +19,7 @@ jobs:
       matrix:
         include:
           - { package: foundationdb-simulation, example: atomic, test_file: test_file_74.toml }
+          - { package: foundationdb-simulation, example: cursor, test_file: test_file_74.toml }
           - { package: foundationdb-simulation, example: noop, test_file: test_file.toml }
           - { package: foundationdb-simulation, example: shared, test_file: test_file.toml }
           - { package: foundationdb-simulation-tracing, example: tracing_demo, test_file: test_tracing_demo.toml }

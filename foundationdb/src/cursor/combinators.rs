@@ -197,9 +197,17 @@ where
 /// it: index entry then record lookup, or one range per outer key.
 ///
 /// The continuation nests the position of the outer cursor *before* the
-/// current outer item and the position in its inner cursor. On resume the outer
-/// cursor is rebuilt from the first, returns the same outer item again, and
-/// the inner cursor of that item is rebuilt from the second.
+/// current outer item, the continuation the outer cursor gave with that item
+/// (its identity), and the position in its inner cursor. On resume the outer
+/// cursor is rebuilt from the first, and the inner cursor of the outer item
+/// that comes with the second is rebuilt from the third.
+///
+/// The identity matters when the scan spans transactions: if the outer item
+/// was deleted in between, the outer cursor returns another item first, and
+/// the inner position means nothing for it. Any other outer item starts its
+/// inner cursor from the beginning, so nothing is lost. The position is kept
+/// until the page ends: an outer item inserted before the current one is
+/// expanded, then the current one resumes where it stopped.
 ///
 /// An inner cursor that stops out-of-band stops the whole cursor: they usually
 /// share the transaction budget.
@@ -211,8 +219,9 @@ pub struct FlatMap<O: Cursor, I, F> {
     outer_before: Continuation,
     /// The outer position after the current outer item.
     outer_after: Continuation,
-    /// The inner position to resume the first inner cursor from.
-    resume_inner: Option<Continuation>,
+    /// On resume: the continuation the outer cursor gave with the outer item
+    /// the scan stopped in, and the inner position to resume that item from.
+    resume: Option<(Continuation, Continuation)>,
     stopped: Option<(NoNextReason, Continuation)>,
 }
 
@@ -231,8 +240,9 @@ where
         make_outer: impl FnOnce(&Continuation) -> Result<O, FdbBindingError>,
         make_inner: F,
     ) -> Result<Self, FdbBindingError> {
-        let [outer_before, inner] = <[Continuation; 2]>::try_from(continuation.unnest(2)?)
-            .expect("unnest returns the expected count");
+        let [outer_before, outer_at, inner] =
+            <[Continuation; 3]>::try_from(continuation.unnest(3)?)
+                .expect("unnest returns the expected count");
         let stopped = continuation
             .is_end()
             .then_some((NoNextReason::SourceExhausted, Continuation::End));
@@ -242,7 +252,7 @@ where
             inner: None,
             outer_after: outer_before.clone(),
             outer_before,
-            resume_inner: Some(inner),
+            resume: (!inner.is_start()).then_some((outer_at, inner)),
             stopped,
         })
     }
@@ -283,7 +293,11 @@ where
                     } => {
                         return Ok(CursorResult::Next {
                             value,
-                            continuation: Continuation::nest(&[&self.outer_before, &continuation]),
+                            continuation: Continuation::nest(&[
+                                &self.outer_before,
+                                &self.outer_after,
+                                &continuation,
+                            ]),
                         });
                     }
                     CursorResult::Stop {
@@ -297,7 +311,11 @@ where
                         reason,
                         continuation,
                     } => {
-                        let nested = Continuation::nest(&[&self.outer_before, &continuation]);
+                        let nested = Continuation::nest(&[
+                            &self.outer_before,
+                            &self.outer_after,
+                            &continuation,
+                        ]);
                         return Ok(self.halt(reason, nested));
                     }
                 }
@@ -307,7 +325,17 @@ where
                     value,
                     continuation,
                 } => {
-                    let resume = self.resume_inner.take().unwrap_or_default();
+                    // The inner position only belongs to the outer item it
+                    // was taken in. Another item (the one it belonged to was
+                    // deleted, or this one was inserted before it) starts
+                    // from the beginning.
+                    let resume = match self.resume.take() {
+                        Some((at, inner)) if at == continuation => inner,
+                        pending => {
+                            self.resume = pending;
+                            Continuation::Start
+                        }
+                    };
                     self.inner = Some((self.make_inner)(value, &resume)?);
                     self.outer_after = continuation;
                 }
@@ -315,7 +343,10 @@ where
                     reason,
                     continuation,
                 } => {
-                    let nested = Continuation::nest(&[&continuation, &Continuation::Start]);
+                    // Between two outer items. An inner position that is
+                    // still waiting for its outer item goes on waiting.
+                    let (at, inner) = self.resume.take().unwrap_or_default();
+                    let nested = Continuation::nest(&[&continuation, &at, &inner]);
                     return Ok(self.halt(reason, nested));
                 }
             }

@@ -384,6 +384,97 @@ async fn flat_map_resumes_inside_the_inner_cursor() -> Result<(), FdbBindingErro
     cleanup(&db, &children).await
 }
 
+/// The outer item a flat map stopped in is deleted, or another one is inserted
+/// before it, between two transactions: the inner position must only be used
+/// for the outer item it was taken in.
+#[tokio::test]
+async fn flat_map_resume_follows_its_outer_item() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let parents = fill(&db, "moving-parents", 0).await?;
+    let children = Subspace::all().subspace(&("test-cursor", "kids", common::random_str(8)));
+    db.run(|trx, _| {
+        let (parents, children) = (&parents, &children);
+        async move {
+            for parent in 1..4i64 {
+                trx.set(&parents.pack(&(parent,)), b"");
+            }
+            // Parent 0 has children too, but does not exist yet.
+            for parent in 0..4i64 {
+                for child in 0..3i64 {
+                    trx.set(&children.pack(&(parent, child)), b"");
+                }
+            }
+            Ok::<_, FdbBindingError>(())
+        }
+    })
+    .await?;
+
+    // One page of `limit` items from `continuation`, as (parent, child) pairs.
+    async fn page(
+        db: &Database,
+        parents: &Subspace,
+        children: &Subspace,
+        continuation: &Continuation,
+        limit: usize,
+    ) -> Result<(Vec<(i64, i64)>, Continuation), FdbBindingError> {
+        let trx = db.create_trx()?;
+        let trx = &trx;
+        let cursor = FlatMap::new(
+            continuation,
+            |outer| {
+                Ok(KeyValueCursor::builder(parents)
+                    .continuation(outer.clone())
+                    .build(trx)?)
+            },
+            |parent, inner| {
+                let parent = index(parents, &parent);
+                Ok(KeyValueCursor::builder(&children.subspace(&(parent,)))
+                    .continuation(inner.clone())
+                    .build(trx)?)
+            },
+        )?
+        .limit_rows(limit);
+        let (items, _, continuation) = drain(cursor).await?;
+        let pairs = items
+            .iter()
+            .map(|kv| children.unpack::<(i64, i64)>(kv.key()).unwrap())
+            .collect();
+        Ok((pairs, continuation))
+    }
+
+    // Stop inside parent 1, then insert parent 0 before it: parent 0 is
+    // expanded, and parent 1 resumes where it stopped.
+    let (first, continuation) = page(&db, &parents, &children, &Continuation::Start, 2).await?;
+    assert_eq!(first, vec![(1, 0), (1, 1)]);
+    db.run(|trx, _| {
+        let parents = &parents;
+        async move {
+            trx.set(&parents.pack(&(0i64,)), b"");
+            Ok::<_, FdbBindingError>(())
+        }
+    })
+    .await?;
+    let (second, continuation) = page(&db, &parents, &children, &continuation, 5).await?;
+    assert_eq!(second, vec![(0, 0), (0, 1), (0, 2), (1, 2), (2, 0)]);
+
+    // Stop inside parent 2, then delete it: parent 3 is read from its first
+    // child, the position inside parent 2 does not apply to it.
+    db.run(|trx, _| {
+        let parents = &parents;
+        async move {
+            trx.clear(&parents.pack(&(2i64,)));
+            Ok::<_, FdbBindingError>(())
+        }
+    })
+    .await?;
+    let (third, continuation) = page(&db, &parents, &children, &continuation, 100).await?;
+    assert_eq!(third, vec![(3, 0), (3, 1), (3, 2)]);
+    assert!(continuation.is_end());
+
+    cleanup(&db, &parents).await?;
+    cleanup(&db, &children).await
+}
+
 #[tokio::test]
 async fn concat_union_and_intersection() -> Result<(), FdbBindingError> {
     let db = common::database().await?;
