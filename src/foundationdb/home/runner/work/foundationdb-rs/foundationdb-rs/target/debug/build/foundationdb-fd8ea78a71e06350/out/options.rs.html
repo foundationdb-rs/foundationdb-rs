@@ -495,7 +495,7 @@
 <a href=#495 id=495 data-nosnippet>495</a>        <span class="kw">if </span>err != <span class="number">0 </span>{ <span class="prelude-val">Err</span>(FdbError::from_code(err)) } <span class="kw">else </span>{ <span class="prelude-val">Ok</span>(()) }
 <a href=#496 id=496 data-nosnippet>496</a>    }
 <a href=#497 id=497 data-nosnippet>497</a>}
-<a href=#498 id=498 data-nosnippet>498</a><span class="attr">#[derive(Clone, Debug)]
+<a href=#498 id=498 data-nosnippet>498</a><span class="attr">#[derive(Clone)]
 <a href=#499 id=499 data-nosnippet>499</a>#[non_exhaustive]
 <a href=#500 id=500 data-nosnippet>500</a></span><span class="kw">pub enum </span>TransactionOption {
 <a href=#501 id=501 data-nosnippet>501</a>    <span class="doccomment">/// The transaction, if not self-conflicting, may be committed a second time after commit succeeds, in the event of a fault
@@ -776,154 +776,211 @@
 <a href=#776 id=776 data-nosnippet>776</a>        <span class="kw">if </span>err != <span class="number">0 </span>{ <span class="prelude-val">Err</span>(FdbError::from_code(err)) } <span class="kw">else </span>{ <span class="prelude-val">Ok</span>(()) }
 <a href=#777 id=777 data-nosnippet>777</a>    }
 <a href=#778 id=778 data-nosnippet>778</a>}
-<a href=#779 id=779 data-nosnippet>779</a><span class="attr">#[derive(Clone, Copy, Debug)]
-<a href=#780 id=780 data-nosnippet>780</a>#[non_exhaustive]
-<a href=#781 id=781 data-nosnippet>781</a></span><span class="kw">pub enum </span>StreamingMode {
-<a href=#782 id=782 data-nosnippet>782</a>    <span class="doccomment">/// Client intends to consume the entire range and would like it all transferred as early as possible.
-<a href=#783 id=783 data-nosnippet>783</a>    </span>WantAll,
-<a href=#784 id=784 data-nosnippet>784</a>    <span class="doccomment">/// The default. The client doesn't know how much of the range it is likely to used and wants different performance concerns to be balanced. Only a small portion of data is transferred to the client initially (in order to minimize costs if the client doesn't read the entire range), and as the caller iterates over more items in the range larger batches will be transferred in order to minimize latency. After enough iterations, the iterator mode will eventually reach the same byte limit as ``WANT_ALL``
-<a href=#785 id=785 data-nosnippet>785</a>    </span>Iterator,
-<a href=#786 id=786 data-nosnippet>786</a>    <span class="doccomment">/// Infrequently used. The client has passed a specific row limit and wants that many rows delivered in a single batch. Because of iterator operation in client drivers make request batches transparent to the user, consider ``WANT_ALL`` StreamingMode instead. A row limit must be specified if this mode is used.
-<a href=#787 id=787 data-nosnippet>787</a>    </span>Exact,
-<a href=#788 id=788 data-nosnippet>788</a>    <span class="doccomment">/// Infrequently used. Transfer data in batches small enough to not be much more expensive than reading individual rows, to minimize cost if iteration stops early.
-<a href=#789 id=789 data-nosnippet>789</a>    </span>Small,
-<a href=#790 id=790 data-nosnippet>790</a>    <span class="doccomment">/// Infrequently used. Transfer data in batches sized in between small and large.
-<a href=#791 id=791 data-nosnippet>791</a>    </span>Medium,
-<a href=#792 id=792 data-nosnippet>792</a>    <span class="doccomment">/// Infrequently used. Transfer data in batches large enough to be, in a high-concurrency environment, nearly as efficient as possible. If the client stops iteration early, some disk and network bandwidth may be wasted. The batch size may still be too small to allow a single client to get high throughput from the database, so if that is what you need consider the SERIAL StreamingMode.
-<a href=#793 id=793 data-nosnippet>793</a>    </span>Large,
-<a href=#794 id=794 data-nosnippet>794</a>    <span class="doccomment">/// Transfer data in batches large enough that an individual client can get reasonable read bandwidth from the database. If the client stops iteration early, considerable disk and network bandwidth may be wasted.
-<a href=#795 id=795 data-nosnippet>795</a>    </span>Serial,
-<a href=#796 id=796 data-nosnippet>796</a>}
-<a href=#797 id=797 data-nosnippet>797</a><span class="kw">impl </span>StreamingMode {
-<a href=#798 id=798 data-nosnippet>798</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBStreamingMode {
-<a href=#799 id=799 data-nosnippet>799</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
-<a href=#800 id=800 data-nosnippet>800</a>            StreamingMode::WantAll =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_WANT_ALL,
-<a href=#801 id=801 data-nosnippet>801</a>            StreamingMode::Iterator =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_ITERATOR,
-<a href=#802 id=802 data-nosnippet>802</a>            StreamingMode::Exact =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_EXACT,
-<a href=#803 id=803 data-nosnippet>803</a>            StreamingMode::Small =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_SMALL,
-<a href=#804 id=804 data-nosnippet>804</a>            StreamingMode::Medium =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_MEDIUM,
-<a href=#805 id=805 data-nosnippet>805</a>            StreamingMode::Large =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_LARGE,
-<a href=#806 id=806 data-nosnippet>806</a>            StreamingMode::Serial =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_SERIAL,
-<a href=#807 id=807 data-nosnippet>807</a>        }
-<a href=#808 id=808 data-nosnippet>808</a>    }
-<a href=#809 id=809 data-nosnippet>809</a>}
-<a href=#810 id=810 data-nosnippet>810</a><span class="attr">#[derive(Clone, Copy, Debug)]
-<a href=#811 id=811 data-nosnippet>811</a>#[non_exhaustive]
-<a href=#812 id=812 data-nosnippet>812</a></span><span class="kw">pub enum </span>MutationType {
-<a href=#813 id=813 data-nosnippet>813</a>    <span class="doccomment">/// addend
-<a href=#814 id=814 data-nosnippet>814</a>    ///
-<a href=#815 id=815 data-nosnippet>815</a>    /// Performs an addition of little-endian integers. If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``. The integers to be added must be stored in a little-endian representation.  They can be signed in two's complement representation or unsigned. You can add to an integer at a known offset in the value by prepending the appropriate number of zero bytes to ``param`` and padding with zero bytes to match the length of the value. However, this offset technique requires that you know the addition will not cause the integer field within the value to overflow.
-<a href=#816 id=816 data-nosnippet>816</a>    </span>Add,
-<a href=#817 id=817 data-nosnippet>817</a>    <span class="doccomment">/// value with which to perform bitwise and
-<a href=#818 id=818 data-nosnippet>818</a>    ///
-<a href=#819 id=819 data-nosnippet>819</a>    /// Deprecated
-<a href=#820 id=820 data-nosnippet>820</a>    </span>And,
-<a href=#821 id=821 data-nosnippet>821</a>    <span class="doccomment">/// value with which to perform bitwise and
-<a href=#822 id=822 data-nosnippet>822</a>    ///
-<a href=#823 id=823 data-nosnippet>823</a>    /// Performs a bitwise ``and`` operation.  If the existing value in the database is not present, then ``param`` is stored in the database. If the existing value in the database is shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``.
-<a href=#824 id=824 data-nosnippet>824</a>    </span>BitAnd,
-<a href=#825 id=825 data-nosnippet>825</a>    <span class="doccomment">/// value with which to perform bitwise or
-<a href=#826 id=826 data-nosnippet>826</a>    ///
-<a href=#827 id=827 data-nosnippet>827</a>    /// Deprecated
-<a href=#828 id=828 data-nosnippet>828</a>    </span>Or,
-<a href=#829 id=829 data-nosnippet>829</a>    <span class="doccomment">/// value with which to perform bitwise or
-<a href=#830 id=830 data-nosnippet>830</a>    ///
-<a href=#831 id=831 data-nosnippet>831</a>    /// Performs a bitwise ``or`` operation.  If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``.
-<a href=#832 id=832 data-nosnippet>832</a>    </span>BitOr,
-<a href=#833 id=833 data-nosnippet>833</a>    <span class="doccomment">/// value with which to perform bitwise xor
-<a href=#834 id=834 data-nosnippet>834</a>    ///
-<a href=#835 id=835 data-nosnippet>835</a>    /// Deprecated
-<a href=#836 id=836 data-nosnippet>836</a>    </span>Xor,
-<a href=#837 id=837 data-nosnippet>837</a>    <span class="doccomment">/// value with which to perform bitwise xor
-<a href=#838 id=838 data-nosnippet>838</a>    ///
-<a href=#839 id=839 data-nosnippet>839</a>    /// Performs a bitwise ``xor`` operation.  If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``.
-<a href=#840 id=840 data-nosnippet>840</a>    </span>BitXor,
-<a href=#841 id=841 data-nosnippet>841</a>    <span class="doccomment">/// value to append to the database value
-<a href=#842 id=842 data-nosnippet>842</a>    ///
-<a href=#843 id=843 data-nosnippet>843</a>    /// Appends ``param`` to the end of the existing value already in the database at the given key (or creates the key and sets the value to ``param`` if the key is empty). This will only append the value if the final concatenated value size is less than or equal to the maximum value size (i.e., if it fits). WARNING: No error is surfaced back to the user if the final value is too large because the mutation will not be applied until after the transaction has been committed. Therefore, it is only safe to use this mutation type if one can guarantee that one will keep the total value size under the maximum size.
-<a href=#844 id=844 data-nosnippet>844</a>    </span>AppendIfFits,
-<a href=#845 id=845 data-nosnippet>845</a>    <span class="doccomment">/// value to check against database value
-<a href=#846 id=846 data-nosnippet>846</a>    ///
-<a href=#847 id=847 data-nosnippet>847</a>    /// Performs a little-endian comparison of byte strings. If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``. The larger of the two values is then stored in the database.
-<a href=#848 id=848 data-nosnippet>848</a>    </span>Max,
-<a href=#849 id=849 data-nosnippet>849</a>    <span class="doccomment">/// value to check against database value
-<a href=#850 id=850 data-nosnippet>850</a>    ///
-<a href=#851 id=851 data-nosnippet>851</a>    /// Performs a little-endian comparison of byte strings. If the existing value in the database is not present, then ``param`` is stored in the database. If the existing value in the database is shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``. The smaller of the two values is then stored in the database.
-<a href=#852 id=852 data-nosnippet>852</a>    </span>Min,
-<a href=#853 id=853 data-nosnippet>853</a>    <span class="doccomment">/// value to which to set the transformed key
-<a href=#854 id=854 data-nosnippet>854</a>    ///
-<a href=#855 id=855 data-nosnippet>855</a>    /// Transforms ``key`` using a versionstamp for the transaction. Sets the transformed key in the database to ``param``. The key is transformed by removing the final four bytes from the key and reading those as a little-Endian 32-bit integer to get a position ``pos``. The 10 bytes of the key from ``pos`` to ``pos + 10`` are replaced with the versionstamp of the transaction used. The first byte of the key is position 0. A versionstamp is a 10 byte, unique, monotonically (but not sequentially) increasing value for each committed transaction. The first 8 bytes are the committed version of the database (serialized in big-Endian order). The last 2 bytes are monotonic in the serialization order for transactions. WARNING: At this time, versionstamps are compatible with the Tuple layer only in the Java, Python, and Go bindings. Also, note that prior to API version 520, the offset was computed from only the final two bytes rather than the final four bytes.
-<a href=#856 id=856 data-nosnippet>856</a>    </span>SetVersionstampedKey,
-<a href=#857 id=857 data-nosnippet>857</a>    <span class="doccomment">/// value to versionstamp and set
-<a href=#858 id=858 data-nosnippet>858</a>    ///
-<a href=#859 id=859 data-nosnippet>859</a>    /// Transforms ``param`` using a versionstamp for the transaction. Sets the ``key`` given to the transformed ``param``. The parameter is transformed by removing the final four bytes from ``param`` and reading those as a little-Endian 32-bit integer to get a position ``pos``. The 10 bytes of the parameter from ``pos`` to ``pos + 10`` are replaced with the versionstamp of the transaction used. The first byte of the parameter is position 0. A versionstamp is a 10 byte, unique, monotonically (but not sequentially) increasing value for each committed transaction. The first 8 bytes are the committed version of the database (serialized in big-Endian order). The last 2 bytes are monotonic in the serialization order for transactions. WARNING: At this time, versionstamps are compatible with the Tuple layer only in the Java, Python, and Go bindings. Also, note that prior to API version 520, the versionstamp was always placed at the beginning of the parameter rather than computing an offset.
-<a href=#860 id=860 data-nosnippet>860</a>    </span>SetVersionstampedValue,
-<a href=#861 id=861 data-nosnippet>861</a>    <span class="doccomment">/// value to check against database value
-<a href=#862 id=862 data-nosnippet>862</a>    ///
-<a href=#863 id=863 data-nosnippet>863</a>    /// Performs lexicographic comparison of byte strings. If the existing value in the database is not present, then ``param`` is stored. Otherwise the smaller of the two values is then stored in the database.
-<a href=#864 id=864 data-nosnippet>864</a>    </span>ByteMin,
-<a href=#865 id=865 data-nosnippet>865</a>    <span class="doccomment">/// value to check against database value
-<a href=#866 id=866 data-nosnippet>866</a>    ///
-<a href=#867 id=867 data-nosnippet>867</a>    /// Performs lexicographic comparison of byte strings. If the existing value in the database is not present, then ``param`` is stored. Otherwise the larger of the two values is then stored in the database.
-<a href=#868 id=868 data-nosnippet>868</a>    </span>ByteMax,
-<a href=#869 id=869 data-nosnippet>869</a>    <span class="doccomment">/// Value to compare with
-<a href=#870 id=870 data-nosnippet>870</a>    ///
-<a href=#871 id=871 data-nosnippet>871</a>    /// Performs an atomic ``compare and clear`` operation. If the existing value in the database is equal to the given value, then given key is cleared.
-<a href=#872 id=872 data-nosnippet>872</a>    </span>CompareAndClear,
-<a href=#873 id=873 data-nosnippet>873</a>}
-<a href=#874 id=874 data-nosnippet>874</a><span class="kw">impl </span>MutationType {
-<a href=#875 id=875 data-nosnippet>875</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBMutationType {
-<a href=#876 id=876 data-nosnippet>876</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
-<a href=#877 id=877 data-nosnippet>877</a>            MutationType::Add =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_ADD,
-<a href=#878 id=878 data-nosnippet>878</a>            MutationType::And =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_AND,
-<a href=#879 id=879 data-nosnippet>879</a>            MutationType::BitAnd =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BIT_AND,
-<a href=#880 id=880 data-nosnippet>880</a>            MutationType::Or =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_OR,
-<a href=#881 id=881 data-nosnippet>881</a>            MutationType::BitOr =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BIT_OR,
-<a href=#882 id=882 data-nosnippet>882</a>            MutationType::Xor =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_XOR,
-<a href=#883 id=883 data-nosnippet>883</a>            MutationType::BitXor =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BIT_XOR,
-<a href=#884 id=884 data-nosnippet>884</a>            MutationType::AppendIfFits =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_APPEND_IF_FITS,
-<a href=#885 id=885 data-nosnippet>885</a>            MutationType::Max =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_MAX,
-<a href=#886 id=886 data-nosnippet>886</a>            MutationType::Min =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_MIN,
-<a href=#887 id=887 data-nosnippet>887</a>            MutationType::SetVersionstampedKey =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_SET_VERSIONSTAMPED_KEY,
-<a href=#888 id=888 data-nosnippet>888</a>            MutationType::SetVersionstampedValue =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_SET_VERSIONSTAMPED_VALUE,
-<a href=#889 id=889 data-nosnippet>889</a>            MutationType::ByteMin =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BYTE_MIN,
-<a href=#890 id=890 data-nosnippet>890</a>            MutationType::ByteMax =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BYTE_MAX,
-<a href=#891 id=891 data-nosnippet>891</a>            MutationType::CompareAndClear =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_COMPARE_AND_CLEAR,
-<a href=#892 id=892 data-nosnippet>892</a>        }
-<a href=#893 id=893 data-nosnippet>893</a>    }
-<a href=#894 id=894 data-nosnippet>894</a>}
-<a href=#895 id=895 data-nosnippet>895</a><span class="attr">#[derive(Clone, Copy, Debug)]
-<a href=#896 id=896 data-nosnippet>896</a>#[non_exhaustive]
-<a href=#897 id=897 data-nosnippet>897</a></span><span class="kw">pub enum </span>ConflictRangeType {
-<a href=#898 id=898 data-nosnippet>898</a>    <span class="doccomment">/// Used to add a read conflict range
-<a href=#899 id=899 data-nosnippet>899</a>    </span>Read,
-<a href=#900 id=900 data-nosnippet>900</a>    <span class="doccomment">/// Used to add a write conflict range
-<a href=#901 id=901 data-nosnippet>901</a>    </span>Write,
-<a href=#902 id=902 data-nosnippet>902</a>}
-<a href=#903 id=903 data-nosnippet>903</a><span class="kw">impl </span>ConflictRangeType {
-<a href=#904 id=904 data-nosnippet>904</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBConflictRangeType {
-<a href=#905 id=905 data-nosnippet>905</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
-<a href=#906 id=906 data-nosnippet>906</a>            ConflictRangeType::Read =&gt; fdb_sys::FDBConflictRangeType_FDB_CONFLICT_RANGE_TYPE_READ,
-<a href=#907 id=907 data-nosnippet>907</a>            ConflictRangeType::Write =&gt; fdb_sys::FDBConflictRangeType_FDB_CONFLICT_RANGE_TYPE_WRITE,
-<a href=#908 id=908 data-nosnippet>908</a>        }
-<a href=#909 id=909 data-nosnippet>909</a>    }
-<a href=#910 id=910 data-nosnippet>910</a>}
-<a href=#911 id=911 data-nosnippet>911</a><span class="attr">#[derive(Clone, Copy, Debug)]
-<a href=#912 id=912 data-nosnippet>912</a>#[non_exhaustive]
-<a href=#913 id=913 data-nosnippet>913</a></span><span class="kw">pub enum </span>ErrorPredicate {
-<a href=#914 id=914 data-nosnippet>914</a>    <span class="doccomment">/// Returns ``true`` if the error indicates the operations in the transactions should be retried because of transient error.
-<a href=#915 id=915 data-nosnippet>915</a>    </span>Retryable,
-<a href=#916 id=916 data-nosnippet>916</a>    <span class="doccomment">/// Returns ``true`` if the error indicates the transaction may have succeeded, though not in a way the system can verify.
-<a href=#917 id=917 data-nosnippet>917</a>    </span>MaybeCommitted,
-<a href=#918 id=918 data-nosnippet>918</a>    <span class="doccomment">/// Returns ``true`` if the error indicates the transaction has not committed, though in a way that can be retried.
-<a href=#919 id=919 data-nosnippet>919</a>    </span>RetryableNotCommitted,
-<a href=#920 id=920 data-nosnippet>920</a>}
-<a href=#921 id=921 data-nosnippet>921</a><span class="kw">impl </span>ErrorPredicate {
-<a href=#922 id=922 data-nosnippet>922</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBErrorPredicate {
-<a href=#923 id=923 data-nosnippet>923</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
-<a href=#924 id=924 data-nosnippet>924</a>            ErrorPredicate::Retryable =&gt; fdb_sys::FDBErrorPredicate_FDB_ERROR_PREDICATE_RETRYABLE,
-<a href=#925 id=925 data-nosnippet>925</a>            ErrorPredicate::MaybeCommitted =&gt; fdb_sys::FDBErrorPredicate_FDB_ERROR_PREDICATE_MAYBE_COMMITTED,
-<a href=#926 id=926 data-nosnippet>926</a>            ErrorPredicate::RetryableNotCommitted =&gt; fdb_sys::FDBErrorPredicate_FDB_ERROR_PREDICATE_RETRYABLE_NOT_COMMITTED,
-<a href=#927 id=927 data-nosnippet>927</a>        }
-<a href=#928 id=928 data-nosnippet>928</a>    }
-<a href=#929 id=929 data-nosnippet>929</a>}</code></pre></div></section></main></body></html>
+<a href=#779 id=779 data-nosnippet>779</a><span class="kw">impl </span>std::fmt::Debug <span class="kw">for </span>TransactionOption {
+<a href=#780 id=780 data-nosnippet>780</a>    <span class="kw">fn </span>fmt(<span class="kw-2">&amp;</span><span class="self">self</span>, f: <span class="kw-2">&amp;mut </span>std::fmt::Formatter&lt;<span class="lifetime">'_</span>&gt;) -&gt; std::fmt::Result {
+<a href=#781 id=781 data-nosnippet>781</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#782 id=782 data-nosnippet>782</a>            TransactionOption::CausalWriteRisky =&gt; f.write_str(<span class="string">"CausalWriteRisky"</span>),
+<a href=#783 id=783 data-nosnippet>783</a>            TransactionOption::CausalReadRisky =&gt; f.write_str(<span class="string">"CausalReadRisky"</span>),
+<a href=#784 id=784 data-nosnippet>784</a>            TransactionOption::CausalReadDisable =&gt; f.write_str(<span class="string">"CausalReadDisable"</span>),
+<a href=#785 id=785 data-nosnippet>785</a>            TransactionOption::IncludePortInAddress =&gt; f.write_str(<span class="string">"IncludePortInAddress"</span>),
+<a href=#786 id=786 data-nosnippet>786</a>            TransactionOption::NextWriteNoWriteConflictRange =&gt; f.write_str(<span class="string">"NextWriteNoWriteConflictRange"</span>),
+<a href=#787 id=787 data-nosnippet>787</a>            TransactionOption::ReadYourWritesDisable =&gt; f.write_str(<span class="string">"ReadYourWritesDisable"</span>),
+<a href=#788 id=788 data-nosnippet>788</a>            TransactionOption::ReadAheadDisable =&gt; f.write_str(<span class="string">"ReadAheadDisable"</span>),
+<a href=#789 id=789 data-nosnippet>789</a>            TransactionOption::ReadServerSideCacheEnable =&gt; f.write_str(<span class="string">"ReadServerSideCacheEnable"</span>),
+<a href=#790 id=790 data-nosnippet>790</a>            TransactionOption::ReadServerSideCacheDisable =&gt; f.write_str(<span class="string">"ReadServerSideCacheDisable"</span>),
+<a href=#791 id=791 data-nosnippet>791</a>            TransactionOption::ReadPriorityNormal =&gt; f.write_str(<span class="string">"ReadPriorityNormal"</span>),
+<a href=#792 id=792 data-nosnippet>792</a>            TransactionOption::ReadPriorityLow =&gt; f.write_str(<span class="string">"ReadPriorityLow"</span>),
+<a href=#793 id=793 data-nosnippet>793</a>            TransactionOption::ReadPriorityHigh =&gt; f.write_str(<span class="string">"ReadPriorityHigh"</span>),
+<a href=#794 id=794 data-nosnippet>794</a>            TransactionOption::DurabilityDatacenter =&gt; f.write_str(<span class="string">"DurabilityDatacenter"</span>),
+<a href=#795 id=795 data-nosnippet>795</a>            TransactionOption::DurabilityRisky =&gt; f.write_str(<span class="string">"DurabilityRisky"</span>),
+<a href=#796 id=796 data-nosnippet>796</a>            TransactionOption::DurabilityDevNullIsWebScale =&gt; f.write_str(<span class="string">"DurabilityDevNullIsWebScale"</span>),
+<a href=#797 id=797 data-nosnippet>797</a>            TransactionOption::PrioritySystemImmediate =&gt; f.write_str(<span class="string">"PrioritySystemImmediate"</span>),
+<a href=#798 id=798 data-nosnippet>798</a>            TransactionOption::PriorityBatch =&gt; f.write_str(<span class="string">"PriorityBatch"</span>),
+<a href=#799 id=799 data-nosnippet>799</a>            TransactionOption::InitializeNewDatabase =&gt; f.write_str(<span class="string">"InitializeNewDatabase"</span>),
+<a href=#800 id=800 data-nosnippet>800</a>            TransactionOption::AccessSystemKeys =&gt; f.write_str(<span class="string">"AccessSystemKeys"</span>),
+<a href=#801 id=801 data-nosnippet>801</a>            TransactionOption::ReadSystemKeys =&gt; f.write_str(<span class="string">"ReadSystemKeys"</span>),
+<a href=#802 id=802 data-nosnippet>802</a>            TransactionOption::RawAccess =&gt; f.write_str(<span class="string">"RawAccess"</span>),
+<a href=#803 id=803 data-nosnippet>803</a>            TransactionOption::BypassStorageQuota =&gt; f.write_str(<span class="string">"BypassStorageQuota"</span>),
+<a href=#804 id=804 data-nosnippet>804</a>            TransactionOption::DebugRetryLogging(v) =&gt; f.debug_tuple(<span class="string">"DebugRetryLogging"</span>).field(v).finish(),
+<a href=#805 id=805 data-nosnippet>805</a>            TransactionOption::TransactionLoggingEnable(v) =&gt; f.debug_tuple(<span class="string">"TransactionLoggingEnable"</span>).field(v).finish(),
+<a href=#806 id=806 data-nosnippet>806</a>            TransactionOption::DebugTransactionIdentifier(v) =&gt; f.debug_tuple(<span class="string">"DebugTransactionIdentifier"</span>).field(v).finish(),
+<a href=#807 id=807 data-nosnippet>807</a>            TransactionOption::LogTransaction =&gt; f.write_str(<span class="string">"LogTransaction"</span>),
+<a href=#808 id=808 data-nosnippet>808</a>            TransactionOption::TransactionLoggingMaxFieldLength(v) =&gt; f.debug_tuple(<span class="string">"TransactionLoggingMaxFieldLength"</span>).field(v).finish(),
+<a href=#809 id=809 data-nosnippet>809</a>            TransactionOption::ServerRequestTracing =&gt; f.write_str(<span class="string">"ServerRequestTracing"</span>),
+<a href=#810 id=810 data-nosnippet>810</a>            TransactionOption::Timeout(v) =&gt; f.debug_tuple(<span class="string">"Timeout"</span>).field(v).finish(),
+<a href=#811 id=811 data-nosnippet>811</a>            TransactionOption::RetryLimit(v) =&gt; f.debug_tuple(<span class="string">"RetryLimit"</span>).field(v).finish(),
+<a href=#812 id=812 data-nosnippet>812</a>            TransactionOption::MaxRetryDelay(v) =&gt; f.debug_tuple(<span class="string">"MaxRetryDelay"</span>).field(v).finish(),
+<a href=#813 id=813 data-nosnippet>813</a>            TransactionOption::SizeLimit(v) =&gt; f.debug_tuple(<span class="string">"SizeLimit"</span>).field(v).finish(),
+<a href=#814 id=814 data-nosnippet>814</a>            TransactionOption::AutomaticIdempotency =&gt; f.write_str(<span class="string">"AutomaticIdempotency"</span>),
+<a href=#815 id=815 data-nosnippet>815</a>            TransactionOption::SnapshotRywEnable =&gt; f.write_str(<span class="string">"SnapshotRywEnable"</span>),
+<a href=#816 id=816 data-nosnippet>816</a>            TransactionOption::SnapshotRywDisable =&gt; f.write_str(<span class="string">"SnapshotRywDisable"</span>),
+<a href=#817 id=817 data-nosnippet>817</a>            TransactionOption::LockAware =&gt; f.write_str(<span class="string">"LockAware"</span>),
+<a href=#818 id=818 data-nosnippet>818</a>            TransactionOption::UsedDuringCommitProtectionDisable =&gt; f.write_str(<span class="string">"UsedDuringCommitProtectionDisable"</span>),
+<a href=#819 id=819 data-nosnippet>819</a>            TransactionOption::ReadLockAware =&gt; f.write_str(<span class="string">"ReadLockAware"</span>),
+<a href=#820 id=820 data-nosnippet>820</a>            TransactionOption::UseProvisionalProxies =&gt; f.write_str(<span class="string">"UseProvisionalProxies"</span>),
+<a href=#821 id=821 data-nosnippet>821</a>            TransactionOption::ReportConflictingKeys =&gt; f.write_str(<span class="string">"ReportConflictingKeys"</span>),
+<a href=#822 id=822 data-nosnippet>822</a>            TransactionOption::SpecialKeySpaceRelaxed =&gt; f.write_str(<span class="string">"SpecialKeySpaceRelaxed"</span>),
+<a href=#823 id=823 data-nosnippet>823</a>            TransactionOption::SpecialKeySpaceEnableWrites =&gt; f.write_str(<span class="string">"SpecialKeySpaceEnableWrites"</span>),
+<a href=#824 id=824 data-nosnippet>824</a>            TransactionOption::Tag(v) =&gt; f.debug_tuple(<span class="string">"Tag"</span>).field(v).finish(),
+<a href=#825 id=825 data-nosnippet>825</a>            TransactionOption::AutoThrottleTag(v) =&gt; f.debug_tuple(<span class="string">"AutoThrottleTag"</span>).field(v).finish(),
+<a href=#826 id=826 data-nosnippet>826</a>            TransactionOption::SpanParent(v) =&gt; f.debug_tuple(<span class="string">"SpanParent"</span>).field(v).finish(),
+<a href=#827 id=827 data-nosnippet>827</a>            TransactionOption::ExpensiveClearCostEstimationEnable =&gt; f.write_str(<span class="string">"ExpensiveClearCostEstimationEnable"</span>),
+<a href=#828 id=828 data-nosnippet>828</a>            TransactionOption::BypassUnreadable =&gt; f.write_str(<span class="string">"BypassUnreadable"</span>),
+<a href=#829 id=829 data-nosnippet>829</a>            TransactionOption::UseGrvCache =&gt; f.write_str(<span class="string">"UseGrvCache"</span>),
+<a href=#830 id=830 data-nosnippet>830</a>            TransactionOption::AuthorizationToken(<span class="kw">_</span>) =&gt; f.debug_tuple(<span class="string">"AuthorizationToken"</span>).field(<span class="kw-2">&amp;</span><span class="macro">format_args!</span>(<span class="string">"&lt;redacted&gt;"</span>)).finish(),
+<a href=#831 id=831 data-nosnippet>831</a>            TransactionOption::EnableReplicaConsistencyCheck =&gt; f.write_str(<span class="string">"EnableReplicaConsistencyCheck"</span>),
+<a href=#832 id=832 data-nosnippet>832</a>            TransactionOption::ConsistencyCheckRequiredReplicas(v) =&gt; f.debug_tuple(<span class="string">"ConsistencyCheckRequiredReplicas"</span>).field(v).finish(),
+<a href=#833 id=833 data-nosnippet>833</a>        }
+<a href=#834 id=834 data-nosnippet>834</a>    }
+<a href=#835 id=835 data-nosnippet>835</a>}
+<a href=#836 id=836 data-nosnippet>836</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#837 id=837 data-nosnippet>837</a>#[non_exhaustive]
+<a href=#838 id=838 data-nosnippet>838</a></span><span class="kw">pub enum </span>StreamingMode {
+<a href=#839 id=839 data-nosnippet>839</a>    <span class="doccomment">/// Client intends to consume the entire range and would like it all transferred as early as possible.
+<a href=#840 id=840 data-nosnippet>840</a>    </span>WantAll,
+<a href=#841 id=841 data-nosnippet>841</a>    <span class="doccomment">/// The default. The client doesn't know how much of the range it is likely to used and wants different performance concerns to be balanced. Only a small portion of data is transferred to the client initially (in order to minimize costs if the client doesn't read the entire range), and as the caller iterates over more items in the range larger batches will be transferred in order to minimize latency. After enough iterations, the iterator mode will eventually reach the same byte limit as ``WANT_ALL``
+<a href=#842 id=842 data-nosnippet>842</a>    </span>Iterator,
+<a href=#843 id=843 data-nosnippet>843</a>    <span class="doccomment">/// Infrequently used. The client has passed a specific row limit and wants that many rows delivered in a single batch. Because of iterator operation in client drivers make request batches transparent to the user, consider ``WANT_ALL`` StreamingMode instead. A row limit must be specified if this mode is used.
+<a href=#844 id=844 data-nosnippet>844</a>    </span>Exact,
+<a href=#845 id=845 data-nosnippet>845</a>    <span class="doccomment">/// Infrequently used. Transfer data in batches small enough to not be much more expensive than reading individual rows, to minimize cost if iteration stops early.
+<a href=#846 id=846 data-nosnippet>846</a>    </span>Small,
+<a href=#847 id=847 data-nosnippet>847</a>    <span class="doccomment">/// Infrequently used. Transfer data in batches sized in between small and large.
+<a href=#848 id=848 data-nosnippet>848</a>    </span>Medium,
+<a href=#849 id=849 data-nosnippet>849</a>    <span class="doccomment">/// Infrequently used. Transfer data in batches large enough to be, in a high-concurrency environment, nearly as efficient as possible. If the client stops iteration early, some disk and network bandwidth may be wasted. The batch size may still be too small to allow a single client to get high throughput from the database, so if that is what you need consider the SERIAL StreamingMode.
+<a href=#850 id=850 data-nosnippet>850</a>    </span>Large,
+<a href=#851 id=851 data-nosnippet>851</a>    <span class="doccomment">/// Transfer data in batches large enough that an individual client can get reasonable read bandwidth from the database. If the client stops iteration early, considerable disk and network bandwidth may be wasted.
+<a href=#852 id=852 data-nosnippet>852</a>    </span>Serial,
+<a href=#853 id=853 data-nosnippet>853</a>}
+<a href=#854 id=854 data-nosnippet>854</a><span class="kw">impl </span>StreamingMode {
+<a href=#855 id=855 data-nosnippet>855</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBStreamingMode {
+<a href=#856 id=856 data-nosnippet>856</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
+<a href=#857 id=857 data-nosnippet>857</a>            StreamingMode::WantAll =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_WANT_ALL,
+<a href=#858 id=858 data-nosnippet>858</a>            StreamingMode::Iterator =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_ITERATOR,
+<a href=#859 id=859 data-nosnippet>859</a>            StreamingMode::Exact =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_EXACT,
+<a href=#860 id=860 data-nosnippet>860</a>            StreamingMode::Small =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_SMALL,
+<a href=#861 id=861 data-nosnippet>861</a>            StreamingMode::Medium =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_MEDIUM,
+<a href=#862 id=862 data-nosnippet>862</a>            StreamingMode::Large =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_LARGE,
+<a href=#863 id=863 data-nosnippet>863</a>            StreamingMode::Serial =&gt; fdb_sys::FDBStreamingMode_FDB_STREAMING_MODE_SERIAL,
+<a href=#864 id=864 data-nosnippet>864</a>        }
+<a href=#865 id=865 data-nosnippet>865</a>    }
+<a href=#866 id=866 data-nosnippet>866</a>}
+<a href=#867 id=867 data-nosnippet>867</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#868 id=868 data-nosnippet>868</a>#[non_exhaustive]
+<a href=#869 id=869 data-nosnippet>869</a></span><span class="kw">pub enum </span>MutationType {
+<a href=#870 id=870 data-nosnippet>870</a>    <span class="doccomment">/// addend
+<a href=#871 id=871 data-nosnippet>871</a>    ///
+<a href=#872 id=872 data-nosnippet>872</a>    /// Performs an addition of little-endian integers. If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``. The integers to be added must be stored in a little-endian representation.  They can be signed in two's complement representation or unsigned. You can add to an integer at a known offset in the value by prepending the appropriate number of zero bytes to ``param`` and padding with zero bytes to match the length of the value. However, this offset technique requires that you know the addition will not cause the integer field within the value to overflow.
+<a href=#873 id=873 data-nosnippet>873</a>    </span>Add,
+<a href=#874 id=874 data-nosnippet>874</a>    <span class="doccomment">/// value with which to perform bitwise and
+<a href=#875 id=875 data-nosnippet>875</a>    ///
+<a href=#876 id=876 data-nosnippet>876</a>    /// Deprecated
+<a href=#877 id=877 data-nosnippet>877</a>    </span>And,
+<a href=#878 id=878 data-nosnippet>878</a>    <span class="doccomment">/// value with which to perform bitwise and
+<a href=#879 id=879 data-nosnippet>879</a>    ///
+<a href=#880 id=880 data-nosnippet>880</a>    /// Performs a bitwise ``and`` operation.  If the existing value in the database is not present, then ``param`` is stored in the database. If the existing value in the database is shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``.
+<a href=#881 id=881 data-nosnippet>881</a>    </span>BitAnd,
+<a href=#882 id=882 data-nosnippet>882</a>    <span class="doccomment">/// value with which to perform bitwise or
+<a href=#883 id=883 data-nosnippet>883</a>    ///
+<a href=#884 id=884 data-nosnippet>884</a>    /// Deprecated
+<a href=#885 id=885 data-nosnippet>885</a>    </span>Or,
+<a href=#886 id=886 data-nosnippet>886</a>    <span class="doccomment">/// value with which to perform bitwise or
+<a href=#887 id=887 data-nosnippet>887</a>    ///
+<a href=#888 id=888 data-nosnippet>888</a>    /// Performs a bitwise ``or`` operation.  If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``.
+<a href=#889 id=889 data-nosnippet>889</a>    </span>BitOr,
+<a href=#890 id=890 data-nosnippet>890</a>    <span class="doccomment">/// value with which to perform bitwise xor
+<a href=#891 id=891 data-nosnippet>891</a>    ///
+<a href=#892 id=892 data-nosnippet>892</a>    /// Deprecated
+<a href=#893 id=893 data-nosnippet>893</a>    </span>Xor,
+<a href=#894 id=894 data-nosnippet>894</a>    <span class="doccomment">/// value with which to perform bitwise xor
+<a href=#895 id=895 data-nosnippet>895</a>    ///
+<a href=#896 id=896 data-nosnippet>896</a>    /// Performs a bitwise ``xor`` operation.  If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``.
+<a href=#897 id=897 data-nosnippet>897</a>    </span>BitXor,
+<a href=#898 id=898 data-nosnippet>898</a>    <span class="doccomment">/// value to append to the database value
+<a href=#899 id=899 data-nosnippet>899</a>    ///
+<a href=#900 id=900 data-nosnippet>900</a>    /// Appends ``param`` to the end of the existing value already in the database at the given key (or creates the key and sets the value to ``param`` if the key is empty). This will only append the value if the final concatenated value size is less than or equal to the maximum value size (i.e., if it fits). WARNING: No error is surfaced back to the user if the final value is too large because the mutation will not be applied until after the transaction has been committed. Therefore, it is only safe to use this mutation type if one can guarantee that one will keep the total value size under the maximum size.
+<a href=#901 id=901 data-nosnippet>901</a>    </span>AppendIfFits,
+<a href=#902 id=902 data-nosnippet>902</a>    <span class="doccomment">/// value to check against database value
+<a href=#903 id=903 data-nosnippet>903</a>    ///
+<a href=#904 id=904 data-nosnippet>904</a>    /// Performs a little-endian comparison of byte strings. If the existing value in the database is not present or shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``. The larger of the two values is then stored in the database.
+<a href=#905 id=905 data-nosnippet>905</a>    </span>Max,
+<a href=#906 id=906 data-nosnippet>906</a>    <span class="doccomment">/// value to check against database value
+<a href=#907 id=907 data-nosnippet>907</a>    ///
+<a href=#908 id=908 data-nosnippet>908</a>    /// Performs a little-endian comparison of byte strings. If the existing value in the database is not present, then ``param`` is stored in the database. If the existing value in the database is shorter than ``param``, it is first extended to the length of ``param`` with zero bytes.  If ``param`` is shorter than the existing value in the database, the existing value is truncated to match the length of ``param``. The smaller of the two values is then stored in the database.
+<a href=#909 id=909 data-nosnippet>909</a>    </span>Min,
+<a href=#910 id=910 data-nosnippet>910</a>    <span class="doccomment">/// value to which to set the transformed key
+<a href=#911 id=911 data-nosnippet>911</a>    ///
+<a href=#912 id=912 data-nosnippet>912</a>    /// Transforms ``key`` using a versionstamp for the transaction. Sets the transformed key in the database to ``param``. The key is transformed by removing the final four bytes from the key and reading those as a little-Endian 32-bit integer to get a position ``pos``. The 10 bytes of the key from ``pos`` to ``pos + 10`` are replaced with the versionstamp of the transaction used. The first byte of the key is position 0. A versionstamp is a 10 byte, unique, monotonically (but not sequentially) increasing value for each committed transaction. The first 8 bytes are the committed version of the database (serialized in big-Endian order). The last 2 bytes are monotonic in the serialization order for transactions. WARNING: At this time, versionstamps are compatible with the Tuple layer only in the Java, Python, and Go bindings. Also, note that prior to API version 520, the offset was computed from only the final two bytes rather than the final four bytes.
+<a href=#913 id=913 data-nosnippet>913</a>    </span>SetVersionstampedKey,
+<a href=#914 id=914 data-nosnippet>914</a>    <span class="doccomment">/// value to versionstamp and set
+<a href=#915 id=915 data-nosnippet>915</a>    ///
+<a href=#916 id=916 data-nosnippet>916</a>    /// Transforms ``param`` using a versionstamp for the transaction. Sets the ``key`` given to the transformed ``param``. The parameter is transformed by removing the final four bytes from ``param`` and reading those as a little-Endian 32-bit integer to get a position ``pos``. The 10 bytes of the parameter from ``pos`` to ``pos + 10`` are replaced with the versionstamp of the transaction used. The first byte of the parameter is position 0. A versionstamp is a 10 byte, unique, monotonically (but not sequentially) increasing value for each committed transaction. The first 8 bytes are the committed version of the database (serialized in big-Endian order). The last 2 bytes are monotonic in the serialization order for transactions. WARNING: At this time, versionstamps are compatible with the Tuple layer only in the Java, Python, and Go bindings. Also, note that prior to API version 520, the versionstamp was always placed at the beginning of the parameter rather than computing an offset.
+<a href=#917 id=917 data-nosnippet>917</a>    </span>SetVersionstampedValue,
+<a href=#918 id=918 data-nosnippet>918</a>    <span class="doccomment">/// value to check against database value
+<a href=#919 id=919 data-nosnippet>919</a>    ///
+<a href=#920 id=920 data-nosnippet>920</a>    /// Performs lexicographic comparison of byte strings. If the existing value in the database is not present, then ``param`` is stored. Otherwise the smaller of the two values is then stored in the database.
+<a href=#921 id=921 data-nosnippet>921</a>    </span>ByteMin,
+<a href=#922 id=922 data-nosnippet>922</a>    <span class="doccomment">/// value to check against database value
+<a href=#923 id=923 data-nosnippet>923</a>    ///
+<a href=#924 id=924 data-nosnippet>924</a>    /// Performs lexicographic comparison of byte strings. If the existing value in the database is not present, then ``param`` is stored. Otherwise the larger of the two values is then stored in the database.
+<a href=#925 id=925 data-nosnippet>925</a>    </span>ByteMax,
+<a href=#926 id=926 data-nosnippet>926</a>    <span class="doccomment">/// Value to compare with
+<a href=#927 id=927 data-nosnippet>927</a>    ///
+<a href=#928 id=928 data-nosnippet>928</a>    /// Performs an atomic ``compare and clear`` operation. If the existing value in the database is equal to the given value, then given key is cleared.
+<a href=#929 id=929 data-nosnippet>929</a>    </span>CompareAndClear,
+<a href=#930 id=930 data-nosnippet>930</a>}
+<a href=#931 id=931 data-nosnippet>931</a><span class="kw">impl </span>MutationType {
+<a href=#932 id=932 data-nosnippet>932</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBMutationType {
+<a href=#933 id=933 data-nosnippet>933</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
+<a href=#934 id=934 data-nosnippet>934</a>            MutationType::Add =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_ADD,
+<a href=#935 id=935 data-nosnippet>935</a>            MutationType::And =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_AND,
+<a href=#936 id=936 data-nosnippet>936</a>            MutationType::BitAnd =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BIT_AND,
+<a href=#937 id=937 data-nosnippet>937</a>            MutationType::Or =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_OR,
+<a href=#938 id=938 data-nosnippet>938</a>            MutationType::BitOr =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BIT_OR,
+<a href=#939 id=939 data-nosnippet>939</a>            MutationType::Xor =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_XOR,
+<a href=#940 id=940 data-nosnippet>940</a>            MutationType::BitXor =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BIT_XOR,
+<a href=#941 id=941 data-nosnippet>941</a>            MutationType::AppendIfFits =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_APPEND_IF_FITS,
+<a href=#942 id=942 data-nosnippet>942</a>            MutationType::Max =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_MAX,
+<a href=#943 id=943 data-nosnippet>943</a>            MutationType::Min =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_MIN,
+<a href=#944 id=944 data-nosnippet>944</a>            MutationType::SetVersionstampedKey =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_SET_VERSIONSTAMPED_KEY,
+<a href=#945 id=945 data-nosnippet>945</a>            MutationType::SetVersionstampedValue =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_SET_VERSIONSTAMPED_VALUE,
+<a href=#946 id=946 data-nosnippet>946</a>            MutationType::ByteMin =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BYTE_MIN,
+<a href=#947 id=947 data-nosnippet>947</a>            MutationType::ByteMax =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_BYTE_MAX,
+<a href=#948 id=948 data-nosnippet>948</a>            MutationType::CompareAndClear =&gt; fdb_sys::FDBMutationType_FDB_MUTATION_TYPE_COMPARE_AND_CLEAR,
+<a href=#949 id=949 data-nosnippet>949</a>        }
+<a href=#950 id=950 data-nosnippet>950</a>    }
+<a href=#951 id=951 data-nosnippet>951</a>}
+<a href=#952 id=952 data-nosnippet>952</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#953 id=953 data-nosnippet>953</a>#[non_exhaustive]
+<a href=#954 id=954 data-nosnippet>954</a></span><span class="kw">pub enum </span>ConflictRangeType {
+<a href=#955 id=955 data-nosnippet>955</a>    <span class="doccomment">/// Used to add a read conflict range
+<a href=#956 id=956 data-nosnippet>956</a>    </span>Read,
+<a href=#957 id=957 data-nosnippet>957</a>    <span class="doccomment">/// Used to add a write conflict range
+<a href=#958 id=958 data-nosnippet>958</a>    </span>Write,
+<a href=#959 id=959 data-nosnippet>959</a>}
+<a href=#960 id=960 data-nosnippet>960</a><span class="kw">impl </span>ConflictRangeType {
+<a href=#961 id=961 data-nosnippet>961</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBConflictRangeType {
+<a href=#962 id=962 data-nosnippet>962</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
+<a href=#963 id=963 data-nosnippet>963</a>            ConflictRangeType::Read =&gt; fdb_sys::FDBConflictRangeType_FDB_CONFLICT_RANGE_TYPE_READ,
+<a href=#964 id=964 data-nosnippet>964</a>            ConflictRangeType::Write =&gt; fdb_sys::FDBConflictRangeType_FDB_CONFLICT_RANGE_TYPE_WRITE,
+<a href=#965 id=965 data-nosnippet>965</a>        }
+<a href=#966 id=966 data-nosnippet>966</a>    }
+<a href=#967 id=967 data-nosnippet>967</a>}
+<a href=#968 id=968 data-nosnippet>968</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#969 id=969 data-nosnippet>969</a>#[non_exhaustive]
+<a href=#970 id=970 data-nosnippet>970</a></span><span class="kw">pub enum </span>ErrorPredicate {
+<a href=#971 id=971 data-nosnippet>971</a>    <span class="doccomment">/// Returns ``true`` if the error indicates the operations in the transactions should be retried because of transient error.
+<a href=#972 id=972 data-nosnippet>972</a>    </span>Retryable,
+<a href=#973 id=973 data-nosnippet>973</a>    <span class="doccomment">/// Returns ``true`` if the error indicates the transaction may have succeeded, though not in a way the system can verify.
+<a href=#974 id=974 data-nosnippet>974</a>    </span>MaybeCommitted,
+<a href=#975 id=975 data-nosnippet>975</a>    <span class="doccomment">/// Returns ``true`` if the error indicates the transaction has not committed, though in a way that can be retried.
+<a href=#976 id=976 data-nosnippet>976</a>    </span>RetryableNotCommitted,
+<a href=#977 id=977 data-nosnippet>977</a>}
+<a href=#978 id=978 data-nosnippet>978</a><span class="kw">impl </span>ErrorPredicate {
+<a href=#979 id=979 data-nosnippet>979</a>    <span class="kw">pub fn </span>code(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; fdb_sys::FDBErrorPredicate {
+<a href=#980 id=980 data-nosnippet>980</a>        <span class="kw">match </span><span class="kw-2">*</span><span class="self">self </span>{
+<a href=#981 id=981 data-nosnippet>981</a>            ErrorPredicate::Retryable =&gt; fdb_sys::FDBErrorPredicate_FDB_ERROR_PREDICATE_RETRYABLE,
+<a href=#982 id=982 data-nosnippet>982</a>            ErrorPredicate::MaybeCommitted =&gt; fdb_sys::FDBErrorPredicate_FDB_ERROR_PREDICATE_MAYBE_COMMITTED,
+<a href=#983 id=983 data-nosnippet>983</a>            ErrorPredicate::RetryableNotCommitted =&gt; fdb_sys::FDBErrorPredicate_FDB_ERROR_PREDICATE_RETRYABLE_NOT_COMMITTED,
+<a href=#984 id=984 data-nosnippet>984</a>        }
+<a href=#985 id=985 data-nosnippet>985</a>    }
+<a href=#986 id=986 data-nosnippet>986</a>}</code></pre></div></section></main></body></html>
