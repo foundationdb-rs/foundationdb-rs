@@ -17,11 +17,13 @@ struct FdbScope {
 impl FdbScope {
     fn gen_ty<W: fmt::Write>(&self, w: &mut W) -> fmt::Result {
         let with_ty = self.with_ty();
+        // Enums holding a sensitive option get a hand-written `Debug` (see `gen_debug`).
+        let debug = if self.has_sensitive() { "" } else { ", Debug" };
 
         if with_ty {
-            writeln!(w, "#[derive(Clone, Debug)]")?;
+            writeln!(w, "#[derive(Clone{debug})]")?;
         } else {
-            writeln!(w, "#[derive(Clone, Copy, Debug)]")?;
+            writeln!(w, "#[derive(Clone, Copy{debug})]")?;
         }
         writeln!(w, "#[non_exhaustive]")?;
         writeln!(w, "pub enum {name} {{", name = self.name)?;
@@ -37,6 +39,49 @@ impl FdbScope {
         writeln!(w, "impl {name} {{", name = self.name)?;
         self.gen_code(w)?;
         self.gen_apply(w)?;
+        writeln!(w, "}}")?;
+        self.gen_debug(w)
+    }
+
+    /// Whether an option of this scope is marked `sensitive="true"` and carries a value.
+    fn has_sensitive(&self) -> bool {
+        self.with_ty()
+            && self
+                .options
+                .iter()
+                .any(|option| option.sensitive && option.get_ty().is_some())
+    }
+
+    /// Emits a `Debug` impl that prints the same as the derive, except that the value of a
+    /// sensitive option (such as an authorization token) is replaced by `<redacted>`.
+    fn gen_debug<W: fmt::Write>(&self, w: &mut W) -> fmt::Result {
+        if !self.has_sensitive() {
+            return Ok(());
+        }
+
+        writeln!(w, "impl std::fmt::Debug for {name} {{", name = self.name)?;
+        writeln!(
+            w,
+            "{TAB1}fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{"
+        )?;
+        writeln!(w, "{TAB2}match self {{")?;
+        for option in self.options.iter() {
+            let (scope, name) = (&self.name, &option.name);
+            match (option.get_ty(), option.sensitive) {
+                (None, _) => writeln!(w, "{TAB3}{scope}::{name} => f.write_str(\"{name}\"),")?,
+                (Some(_), true) => writeln!(
+                    w,
+                    "{TAB3}{scope}::{name}(_) => f.debug_tuple(\"{name}\")\
+                     .field(&format_args!(\"<redacted>\")).finish(),"
+                )?,
+                (Some(_), false) => writeln!(
+                    w,
+                    "{TAB3}{scope}::{name}(v) => f.debug_tuple(\"{name}\").field(v).finish(),"
+                )?,
+            }
+        }
+        writeln!(w, "{TAB2}}}")?;
+        writeln!(w, "{TAB1}}}")?;
         writeln!(w, "}}")
     }
 
