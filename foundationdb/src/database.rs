@@ -35,6 +35,7 @@ const ERR_CONNECTION_STRING_INVALID: i32 = 2104;
 /// Once true, this remains true for every subsequent attempt, even if later
 /// attempts fail with errors that are known not to have committed.
 /// Convert it to a boolean with `bool::from` when checking the flag.
+#[derive(Debug, Clone, Copy)]
 pub struct MaybeCommitted(bool);
 
 impl MaybeCommitted {
@@ -56,6 +57,11 @@ impl From<MaybeCommitted> for bool {
 /// Modifications to a database are performed via transactions.
 pub struct Database {
     pub(crate) inner: NonNull<fdb_sys::FDBDatabase>,
+}
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Database").finish_non_exhaustive()
+    }
 }
 unsafe impl Send for Database {}
 unsafe impl Sync for Database {}
@@ -762,7 +768,7 @@ impl TransactError for FdbError {
     since = "0.13.0",
     note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
 )]
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 pub struct TransactOption {
     pub retry_limit: Option<u32>,
     pub time_out: Option<Duration>,

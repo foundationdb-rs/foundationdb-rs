@@ -31,7 +31,7 @@ use std::borrow::Cow;
 /// - `first_greater_or_equal`
 ///
 /// A dedicated [example](https://github.com/foundationdb-rs/foundationdb-rs/blob/main/foundationdb/examples/key_selectors.rs) is available on Github.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeySelector<'a> {
     key: Bytes<'a>,
     or_equal: bool,

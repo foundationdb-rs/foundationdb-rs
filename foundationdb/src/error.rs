@@ -37,7 +37,9 @@ pub(crate) fn eval(error_code: fdb_sys::fdb_error_t) -> FdbResult<()> {
 }
 
 /// The Standard Error type of FoundationDB
-#[derive(Debug, Copy, Clone)]
+///
+/// Two errors are equal when they have the same code.
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub struct FdbError {
     /// The FoundationDB error code
     error_code: i32,
@@ -84,6 +86,15 @@ impl FdbError {
     /// Raw foundationdb error code
     pub fn code(self) -> i32 {
         self.error_code
+    }
+}
+
+impl fmt::Debug for FdbError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("FdbError")
+            .field("code", &self.error_code)
+            .field("message", &self.message())
+            .finish()
     }
 }
 
@@ -222,7 +233,22 @@ impl Debug for FdbBindingError {
 
 impl Display for FdbBindingError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        std::fmt::Debug::fmt(&self, f)
+        match self {
+            FdbBindingError::NonRetryableFdbError(err) => write!(f, "{err}"),
+            FdbBindingError::HcaError(err) => write!(f, "{err}"),
+            FdbBindingError::DirectoryError(err) => write!(f, "{err}"),
+            FdbBindingError::PackError(err) => write!(f, "{err}"),
+            FdbBindingError::ReferenceToTransactionKept => {
+                write!(f, "Reference to transaction kept")
+            }
+            FdbBindingError::UserVersionExhausted => {
+                write!(f, "Transaction user version allocator exhausted")
+            }
+            FdbBindingError::CustomError(err) => write!(f, "{err}"),
+            FdbBindingError::ClientBudgetExceeded(err) => write!(f, "{err}"),
+            #[cfg(feature = "recipes-leader-election")]
+            FdbBindingError::LeaderElectionError(err) => write!(f, "{err}"),
+        }
     }
 }
 
