@@ -106,7 +106,7 @@ impl Display for PackError {
             PackError::BadPrefix => write!(f, "bad prefix"),
             #[cfg(feature = "uuid")]
             PackError::BadUuid => write!(f, "bad uuid"),
-            PackError::UnsupportedIntLength => write!(f, "integer length was to large"),
+            PackError::UnsupportedIntLength => write!(f, "integer length was too large"),
             PackError::NestingTooDeep => {
                 write!(f, "tuple nesting deeper than {MAX_TUPLE_DEPTH} levels")
             }
@@ -114,7 +114,14 @@ impl Display for PackError {
     }
 }
 
-impl std::error::Error for PackError {}
+impl std::error::Error for PackError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PackError::IoError(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 
 /// Alias for `Result<..., tuple::Error>`
 pub type PackResult<T> = result::Result<T, PackError>;
@@ -270,6 +277,17 @@ pub fn unpack<'de, T: TupleUnpack<'de>>(input: &'de [u8]) -> PackResult<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pack_error_io_source() {
+        use std::error::Error;
+        let error = super::PackError::from(std::io::Error::other("boom"));
+        assert_eq!(
+            error.source().map(|e| e.to_string()).as_deref(),
+            Some("boom")
+        );
+        assert!(super::PackError::TrailingBytes.source().is_none());
+    }
+
     use super::*;
 
     const NIL_VAL: Option<()> = None;

@@ -410,7 +410,7 @@ fn fdb_limit(v: usize) -> std::os::raw::c_int {
 ///     ..RangeOption::from((b"begin".as_ref(), b"end".as_ref()))
 /// };
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RangeOption<'a> {
     /// The beginning of the range.
     pub begin: KeySelector<'a>,
