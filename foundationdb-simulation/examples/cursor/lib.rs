@@ -88,6 +88,7 @@
 //! checks that the runner did flag `maybe_committed`, and rebuilds the state
 //! from the stored token.
 
+mod commons;
 mod support;
 
 use std::cell::Cell;
@@ -181,6 +182,8 @@ enum Op {
     SharedBudget,
     CombinatorScan,
     BadTokens,
+    CommonsMutate,
+    CommonsScan,
 }
 
 impl Op {
@@ -200,10 +203,13 @@ impl Op {
             Op::SharedBudget => (knob::SHARED_BUDGET, 6, "op_shared_budget"),
             Op::CombinatorScan => (knob::COMBINATOR_SCAN, 10, "op_combinator_scan"),
             Op::BadTokens => (knob::BAD_TOKENS, 4, "op_bad_tokens"),
+            // Only with the `commons` option, see `pick_op`.
+            Op::CommonsMutate => (0, 20, "op_commons_mutate"),
+            Op::CommonsScan => (0, 15, "op_commons_scan"),
         }
     }
 
-    const ALL: [Op; 13] = [
+    const ALL: [Op; 15] = [
         Op::Mutate,
         Op::PagedRead,
         Op::MultiTxnScan,
@@ -217,6 +223,8 @@ impl Op {
         Op::SharedBudget,
         Op::CombinatorScan,
         Op::BadTokens,
+        Op::CommonsMutate,
+        Op::CommonsScan,
     ];
 }
 
@@ -255,7 +263,7 @@ const FORCED_WITNESSES: [&str; 27] = [
 
 /// Counters that depend on the faults the simulator injects: reported, never
 /// required.
-const PROBABILISTIC_WITNESSES: [&str; 11] = [
+const PROBABILISTIC_WITNESSES: [&str; 20] = [
     "combinator_scans_completed",
     "flat_map_scans_at_least_once",
     "mutation_current_row",
@@ -267,6 +275,15 @@ const PROBABILISTIC_WITNESSES: [&str; 11] = [
     "retried_attempts",
     "maybe_committed_attempts",
     "run_errors",
+    "commons_mutations",
+    "commons_pages",
+    "commons_resumes",
+    "commons_noise_seen",
+    "commons_leaf_scans",
+    "commons_concat_scans",
+    "commons_union_scans",
+    "commons_intersection_scans",
+    "commons_union_reemits",
 ];
 
 /// One mutation, in absolute keys.
@@ -581,6 +598,8 @@ pub struct CursorWorkload {
     test_duration: f64,
     max_rounds: usize,
     rounds: usize,
+    /// Whether the clients also share the commons (see [`commons`]).
+    commons: bool,
 }
 
 impl SingleRustWorkload for CursorWorkload {
@@ -614,6 +633,7 @@ impl SingleRustWorkload for CursorWorkload {
             forced_plan: Cell::new(0),
             test_duration: context.get_option("testDuration").unwrap_or(30.0),
             max_rounds: context.get_option("maxRounds").unwrap_or(400),
+            commons: context.get_option("commons").unwrap_or(false),
             rounds: 0,
             context,
         }
@@ -2727,6 +2747,8 @@ impl CursorWorkload {
             Op::SharedBudget => self.op_shared_budget(db).await,
             Op::CombinatorScan => self.op_combinator_scan(db).await,
             Op::BadTokens => self.op_bad_tokens(db).await,
+            Op::CommonsMutate => self.op_commons_mutate(db).await,
+            Op::CommonsScan => self.op_commons_scan(db).await,
             Op::Pipeline
             | Op::Concat
             | Op::Union
@@ -2743,6 +2765,7 @@ impl CursorWorkload {
             .iter()
             .map(|op| (*op, op.profile()))
             .filter(|(_, (knob, _, _))| *knob == 0 || self.has(*knob))
+            .filter(|(op, _)| self.commons || !matches!(op, Op::CommonsMutate | Op::CommonsScan))
             .map(|(op, (_, weight, _))| (op, weight))
             .collect();
         let total: u32 = enabled.iter().map(|(_, weight)| weight).sum();
@@ -2795,7 +2818,8 @@ impl CursorWorkload {
                 reverse,
             });
             for op in Op::ALL {
-                if op != Op::JobStep {
+                let commons_op = matches!(op, Op::CommonsMutate | Op::CommonsScan);
+                if op != Op::JobStep && (self.commons || !commons_op) {
                     self.forced_plan.set(0);
                     self.run_op(db, op).await;
                 }
@@ -2924,6 +2948,7 @@ impl RustWorkload for CursorWorkload {
             Ok(()) => self.apply(&mutations),
             Err(error) => self.error("CursorSetupFailed", format!("{error:?}")),
         }
+        self.commons_setup(&db).await;
         self.context.trace(
             Severity::Info,
             "CursorWorkloadSwarm",
@@ -2963,6 +2988,7 @@ impl RustWorkload for CursorWorkload {
         self.check_tables(&db).await;
         self.flush_violations();
         self.check_ledger(&db).await;
+        self.check_commons(&db).await;
 
         let attempts = self.shared.attempts();
         let run_errors = self.count("run_errors");
