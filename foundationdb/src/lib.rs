@@ -32,8 +32,7 @@ pub mod options;
 
 #[cfg(any(
     feature = "recipes-leader-election",
-    feature = "recipes-ranked-register",
-    feature = "recipes-multimap"
+    feature = "recipes-ranked-register"
 ))]
 pub mod recipes;
 

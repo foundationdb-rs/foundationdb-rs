@@ -31,10 +31,9 @@ codecov = { repository = "foundationdb-rs/foundationdb-rs", branch = "main", ser
 default = ["uuid", "recipes"]
 uuid = ["dep:uuid", "foundationdb-tuple/uuid"]
 num-bigint = ["dep:num-bigint", "foundationdb-tuple/num-bigint"]
-recipes = ["recipes-leader-election", "recipes-ranked-register", "recipes-multimap"]
+recipes = ["recipes-leader-election", "recipes-ranked-register"]
 recipes-leader-election = ["recipes-ranked-register"]
 recipes-ranked-register = []
-recipes-multimap = []
 trace = ["tracing"]
 
 [build-dependencies]
