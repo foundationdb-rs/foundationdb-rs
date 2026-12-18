@@ -462,6 +462,66 @@ async fn on_complete_fires_once_when_retries_are_exhausted() {
     assert!(!events.contains(&"h:attempt_start:2".to_string()));
 }
 
+/// Starts a run whose closure reads a key, tells the test it is in flight, then
+/// never finishes. The test drops the run future once signalled, which is
+/// what a caller-side timeout or a `select!` does.
+async fn run_then_drop_mid_flight<H: RunnerHooks>(db: &Database, hooks: &H, key: &'static [u8]) {
+    let (in_flight_tx, in_flight_rx) = tokio::sync::oneshot::channel::<()>();
+    let in_flight_tx = Mutex::new(Some(in_flight_tx));
+    let in_flight_tx = &in_flight_tx;
+
+    let run = db.run_with_hooks(hooks, |trx, _| async move {
+        let _ = trx.get(key, false).await?;
+        if let Some(tx) = in_flight_tx.lock().expect("sender mutex").take() {
+            let _ = tx.send(());
+        }
+        std::future::pending::<()>().await;
+        Ok::<_, HookTestError>(())
+    });
+
+    tokio::select! {
+        result = run => panic!("the run never finishes, got {result:?}"),
+        signal = in_flight_rx => signal.expect("the closure signals before pending"),
+    }
+}
+
+/// `on_complete` fires exactly once when the run future is dropped mid-flight
+/// (timeout, `select!`, aborted task), and not before the drop.
+#[tokio::test]
+async fn on_complete_fires_once_when_the_run_is_dropped() {
+    let db = common::database().await.expect("failed to open database");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let hooks = RecordingHooks::new("h", &events);
+
+    run_then_drop_mid_flight(&db, &hooks, b"runner_hooks_dropped_run").await;
+
+    assert_eq!(
+        events.lock().expect("events mutex").clone(),
+        vec!["h:attempt_start:0", "h:complete"],
+    );
+}
+
+/// The report of a cancelled run is complete: its open attempt is closed as
+/// failed, with the work it did, and the total duration is set.
+#[tokio::test]
+async fn metrics_hooks_report_a_dropped_run() {
+    let db = common::database().await.expect("failed to open database");
+    let metrics = TransactionMetrics::new();
+    let hooks = MetricsHooks::new(&metrics);
+
+    run_then_drop_mid_flight(&db, &hooks, b"runner_hooks_metrics_dropped_run").await;
+
+    let report = metrics.get_metrics_data();
+    assert!(report.total_duration.is_some(), "{report:#?}");
+    assert_eq!(report.attempts.len(), 1, "{report:#?}");
+    let attempt = &report.attempts[0];
+    assert!(
+        matches!(attempt.outcome, AttemptOutcome::Failed),
+        "{report:#?}"
+    );
+    assert_eq!(attempt.usage.call_get, 1, "{report:#?}");
+}
+
 // ---------------------------------------------------------------------------
 // Retry policies
 // ---------------------------------------------------------------------------

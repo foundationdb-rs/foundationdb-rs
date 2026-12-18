@@ -88,7 +88,11 @@ const NOT_COMMITTED: i32 = 1020;
 ///    [`on_retry`](Self::on_retry) if the transaction was retried
 ///
 /// [`on_complete`](Self::on_complete) fires exactly once per run, on **every**
-/// exit path: success, non-retryable error, exhausted retries or binding error.
+/// exit path: success, non-retryable error, exhausted retries, binding error,
+/// and also when the run future is dropped before it finished (a caller-side
+/// timeout, a `select!` that picked another branch, an aborted task) or the
+/// closure panicked. In those last two cases it fires from the destructor of
+/// the run, after the in-flight transaction has been dropped.
 ///
 /// The two fallible hooks ([`before_commit`](Self::before_commit) and
 /// [`on_commit_error`](Self::on_commit_error)) never abort the runner: their
@@ -170,7 +174,11 @@ pub trait RunnerHooks {
     /// accepted to retry it.
     fn on_retry(&self, _attempt: usize) {}
 
-    /// Called exactly once when the run ends, whatever its outcome.
+    /// Called exactly once when the run ends, whatever its outcome, including
+    /// when the run future is dropped before completion.
+    ///
+    /// It can run from a destructor, possibly while a panic unwinds: it must
+    /// not panic itself, or the process aborts.
     fn on_complete(&self) {}
 }
 
@@ -746,8 +754,21 @@ where
     }
 }
 
+/// Fires [`RunnerHooks::on_complete`] when dropped.
+///
+/// Held across the retry loop, so the hook fires on every way out of
+/// [`run_with_hooks`]: a returned result, but also the run future being dropped
+/// mid-flight (timeout, `select!`, task abort) and a panic unwinding through it.
+struct CompleteOnDrop<'a, H: RunnerHooks>(&'a H);
+
+impl<H: RunnerHooks> Drop for CompleteOnDrop<'_, H> {
+    fn drop(&mut self) {
+        self.0.on_complete();
+    }
+}
+
 /// The retry runner: [`retry_loop`] plus the guarantee that
-/// [`RunnerHooks::on_complete`] fires exactly once.
+/// [`RunnerHooks::on_complete`] fires exactly once, cancellation included.
 #[cfg_attr(
     feature = "trace",
     tracing::instrument(level = "debug", skip(initial_transaction, hooks, policy, closure))
@@ -765,9 +786,10 @@ where
     H: RunnerHooks,
     P: RetryPolicy<E>,
 {
-    let result = retry_loop(initial_transaction, hooks, policy, closure).await;
-    hooks.on_complete();
-    result
+    // Declared before the retry loop's future, so on cancellation it drops
+    // after it: the in-flight transaction is gone when `on_complete` fires.
+    let _complete = CompleteOnDrop(hooks);
+    retry_loop(initial_transaction, hooks, policy, closure).await
 }
 
 /// Builder for a transactional run, returned by
