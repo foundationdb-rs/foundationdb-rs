@@ -40,6 +40,13 @@ const VERSIONSTAMP: u8 = 0x33;
 
 const ESCAPE: u8 = 0xff;
 
+/// Maximum nesting depth of tuples accepted when unpacking.
+///
+/// Unpacking recurses once per nested tuple, so a crafted or corrupted input made of
+/// nested-tuple type codes would otherwise overflow the stack and abort the process.
+/// Inputs nested deeper than this return [`PackError::NestingTooDeep`].
+pub const MAX_TUPLE_DEPTH: usize = 128;
+
 /// Tracks the depth of a Tuple decoding chain
 #[derive(Copy, Clone)]
 pub struct TupleDepth(usize);
@@ -62,6 +69,7 @@ impl TupleDepth {
 
 /// A packing/unpacking error
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PackError {
     Message(Box<str>),
     IoError(io::Error),
@@ -76,6 +84,8 @@ pub enum PackError {
     #[cfg(feature = "uuid")]
     BadUuid,
     UnsupportedIntLength,
+    /// The input nests tuples deeper than [`MAX_TUPLE_DEPTH`].
+    NestingTooDeep,
 }
 
 impl From<io::Error> for PackError {
@@ -97,6 +107,9 @@ impl Display for PackError {
             #[cfg(feature = "uuid")]
             PackError::BadUuid => write!(f, "bad uuid"),
             PackError::UnsupportedIntLength => write!(f, "integer length was to large"),
+            PackError::NestingTooDeep => {
+                write!(f, "tuple nesting deeper than {MAX_TUPLE_DEPTH} levels")
+            }
         }
     }
 }
@@ -806,5 +819,54 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    fn nested_element(levels: usize) -> Element<'static> {
+        let mut element = Element::Int(1);
+        for _ in 0..levels {
+            element = Element::Tuple(vec![element]);
+        }
+        element
+    }
+
+    #[test]
+    fn test_nesting_at_limit_round_trips() {
+        let element = Element::Tuple(vec![nested_element(MAX_TUPLE_DEPTH)]);
+        let packed = pack(&element);
+        assert_eq!(unpack::<Element>(&packed).unwrap(), element);
+    }
+
+    #[test]
+    fn test_nesting_past_limit_is_refused() {
+        let packed = pack(&Element::Tuple(vec![nested_element(MAX_TUPLE_DEPTH + 1)]));
+        assert!(matches!(
+            unpack::<Element>(&packed),
+            Err(PackError::NestingTooDeep)
+        ));
+    }
+
+    #[test]
+    fn test_typed_nesting_past_limit_is_refused() {
+        let mut packed = vec![NESTED; MAX_TUPLE_DEPTH + 1];
+        packed.extend(std::iter::repeat_n(NIL, MAX_TUPLE_DEPTH + 1));
+        assert!(matches!(
+            unpack::<(Vec<Element>,)>(&packed),
+            Err(PackError::NestingTooDeep)
+        ));
+    }
+
+    // Regression test for #559: deeply nested input used to overflow the stack and abort
+    // the process. Decode the largest FDB value made of nested-tuple codes on a stack
+    // half the size of a tokio worker's (2 MiB).
+    #[test]
+    fn test_deep_nesting_does_not_overflow_stack() {
+        let input = vec![NESTED; 100_000];
+        let result = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || matches!(unpack::<Element>(&input), Err(PackError::NestingTooDeep)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(result);
     }
 }

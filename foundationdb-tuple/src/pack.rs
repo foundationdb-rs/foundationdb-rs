@@ -182,6 +182,15 @@ fn parse_code(input: &[u8], expected: u8) -> PackResult<&[u8]> {
     }
 }
 
+/// Parses the type code opening a nested tuple, refusing to go deeper than
+/// [`MAX_TUPLE_DEPTH`] so that crafted inputs cannot overflow the stack.
+fn parse_nested(input: &[u8], tuple_depth: TupleDepth) -> PackResult<&[u8]> {
+    if tuple_depth.depth() > MAX_TUPLE_DEPTH {
+        return Err(PackError::NestingTooDeep);
+    }
+    parse_code(input, NESTED)
+}
+
 fn write_bytes<W: io::Write>(w: &mut W, v: &[u8]) -> io::Result<VersionstampOffset> {
     let mut size =
         u32::try_from(v.len()).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
@@ -294,7 +303,7 @@ macro_rules! tuple_impls {
                 $($name: TupleUnpack<'de>,)+
             {
                 fn unpack(input: &'de [u8], tuple_depth: TupleDepth) -> PackResult<(&'de [u8], Self)> {
-                    let input = if tuple_depth.depth() > 0 { parse_code(input, NESTED)? } else { input };
+                    let input = if tuple_depth.depth() > 0 { parse_nested(input, tuple_depth)? } else { input };
 
                     $(
                         let (input, $v) = $name::unpack(input, tuple_depth.increment())?;
@@ -792,7 +801,7 @@ where
     fn unpack(mut input: &'de [u8], tuple_depth: TupleDepth) -> PackResult<(&'de [u8], Self)> {
         let nested = tuple_depth.depth() > 0;
         if nested {
-            input = parse_code(input, NESTED)?;
+            input = parse_nested(input, tuple_depth)?;
         }
 
         let mut vec = Vec::new();
