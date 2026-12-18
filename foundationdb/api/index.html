@@ -1,9 +1,12 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Configuration of foundationDB API and Network"><title>foundationdb::api - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2" crossorigin href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-84e720fa.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="foundationdb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.89.0 (29483883e 2025-08-04)" data-channel="1.89.0" data-search-js="search-92309212.js" data-settings-js="settings-5514c975.js" ><script src="../../static.files/storage-4e99c027.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-fd3af306.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-32bb7600.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-6580c154.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="mobile-topbar"><button class="sidebar-menu-toggle" title="show sidebar"></button></nav><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../foundationdb/index.html">foundationdb</a><span class="version">0.12.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module api</a></h2><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate foundationdb</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><rustdoc-search></rustdoc-search><section id="main-content" class="content"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">foundationdb</a></div><h1>Module <span>api</span><button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/foundationdb/api.rs.html#9-618">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Configuration of foundationDB API and Network</p>
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Configuration of foundationDB API and Network"><title>foundationdb::api - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2" crossorigin href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-84e720fa.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="foundationdb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.89.0 (29483883e 2025-08-04)" data-channel="1.89.0" data-search-js="search-92309212.js" data-settings-js="settings-5514c975.js" ><script src="../../static.files/storage-4e99c027.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-fd3af306.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-32bb7600.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-6580c154.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="mobile-topbar"><button class="sidebar-menu-toggle" title="show sidebar"></button></nav><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../foundationdb/index.html">foundationdb</a><span class="version">0.12.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module api</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#guide-api-version-and-libfdb_c-version" title="Guide: API version and `libfdb_c` version">Guide: API version and <code>libfdb_c</code> version</a><ul><li><a href="#the-four-versions" title="The four versions">The four versions</a></li><li><a href="#why-the-api-version-exists" title="Why the API version exists">Why the API version exists</a></li><li><a href="#the-rules" title="The rules">The rules</a></li><li><a href="#what-the-crate-does-by-default" title="What the crate does by default">What the crate does by default</a></li><li><a href="#selecting-the-api-version" title="Selecting the API version">Selecting the API version</a></li><li><a href="#setups" title="Setups">Setups</a></li><li><a href="#the-multi-version-client" title="The multi-version client">The multi-version client</a></li><li><a href="#methods-that-need-a-recent-library" title="Methods that need a recent library">Methods that need a recent library</a></li><li><a href="#migrating-from-the-fdb-x_y-features" title="Migrating from the `fdb-X_Y` features">Migrating from the <code>fdb-X_Y</code> features</a></li><li><a href="#errors-and-what-they-mean" title="Errors and what they mean">Errors and what they mean</a></li></ul></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate foundationdb</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><rustdoc-search></rustdoc-search><section id="main-content" class="content"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">foundationdb</a></div><h1>Module <span>api</span><button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/foundationdb/api.rs.html#9-671">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Configuration of foundationDB API and Network</p>
 <p>Provides a safe wrapper around the following C API calls:</p>
 <ul>
 <li><a href="https://apple.github.io/foundationdb/api-c.html#api-versioning">API versioning</a></li>
 <li><a href="https://apple.github.io/foundationdb/api-c.html#network">Network</a></li>
 </ul>
+<p>How the API version, the installed <code>libfdb_c</code> and the version of the cluster
+relate, and how to set them up, is explained in the
+<a href="#guide-api-version-and-libfdb_c-version">guide at the end of this page</a>.</p>
 <p>The network lifecycle is tracked by a process-global state machine
 (<code>Uninitialized -&gt; ApiVersionSelected -&gt; Running -&gt; Stopped</code>). Booting is safe
 and idempotent, the network is started lazily by <a href="../struct.Database.html" title="struct foundationdb::Database"><code>crate::Database</code></a>
@@ -18,4 +21,277 @@ In a production application, prefer a clean teardown: the network thread is
 the event loop driving every transaction and you may still have on-going
 operations at exit time. Finish or cancel your work, drop the
 <a href="../struct.Database.html" title="struct foundationdb::Database"><code>crate::Database</code></a> handles, then call <a href="fn.stop_network.html" title="fn foundationdb::api::stop_network"><code>stop_network</code></a> yourself.</p>
-</div></div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.FdbApiBuilder.html" title="struct foundationdb::api::FdbApiBuilder">FdbApi<wbr>Builder</a></dt><dd>A Builder with which different versions of the Fdb C API can be initialized</dd><dt><a class="struct" href="struct.NetworkAutoStop.html" title="struct foundationdb::api::NetworkAutoStop">Network<wbr>Auto<wbr>Stop</a></dt><dd>Kept for backward compatibility: dropping it does nothing.</dd><dt><a class="struct" href="struct.NetworkBuilder.html" title="struct foundationdb::api::NetworkBuilder">Network<wbr>Builder</a></dt><dd>A Builder to configure network options and start the network event loop.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.disable_stop_on_exit.html" title="fn foundationdb::api::disable_stop_on_exit">disable_<wbr>stop_<wbr>on_<wbr>exit</a></dt><dd>Disables the automatic network stop at process exit.</dd><dt><a class="fn" href="fn.get_max_api_version.html" title="fn foundationdb::api::get_max_api_version">get_<wbr>max_<wbr>api_<wbr>version</a></dt><dd>Returns the max api version of the underlying Fdb C API Client</dd><dt><a class="fn" href="fn.network_run_error.html" title="fn foundationdb::api::network_run_error">network_<wbr>run_<wbr>error</a></dt><dd>Returns the error reported by the network event loop, if it stopped with one.</dd><dt><a class="fn" href="fn.stop_network.html" title="fn foundationdb::api::stop_network">stop_<wbr>network</a></dt><dd>Stops the FoundationDB network and joins the network thread.</dd></dl></section></div></main></body></html>
+</div>
+<h2 id="guide-api-version-and-libfdb_c-version"><a class="doc-anchor" href="#guide-api-version-and-libfdb_c-version">§</a>Guide: API version and <code>libfdb_c</code> version</h2>
+<p>This guide explains which versions are involved when an application uses this
+crate, what each of them controls, and how to set them up. It is written against
+the FoundationDB source code: the statements about the client library come from
+<code>bindings/c/fdb_c.cpp</code>, <code>fdbclient/ReadYourWrites.cpp</code>,
+<code>fdbclient/NativeAPI.cpp</code>, <code>fdbclient/MultiVersionTransaction.cpp</code> and the
+upstream <a href="https://apple.github.io/foundationdb/api-version-upgrade-guide.html">API version upgrade guide</a>.</p>
+<h3 id="the-four-versions"><a class="doc-anchor" href="#the-four-versions">§</a>The four versions</h3><div><table><thead><tr><th>Version</th><th>Example</th><th>Who chooses it</th><th>What it controls</th></tr></thead><tbody>
+<tr><td>Cluster version</td><td>7.3.69</td><td>Whoever operates the cluster</td><td>The network protocol the <code>fdbserver</code> processes speak.</td></tr>
+<tr><td>Client library version</td><td>7.3.69</td><td>Whoever installs <code>libfdb_c</code> on the machine of the application</td><td>Which clusters the application can talk to, and which C functions exist.</td></tr>
+<tr><td>API version</td><td>730</td><td>The application, once per process, at startup</td><td>The behavior of the client library.</td></tr>
+<tr><td>Header version of the crate</td><td>740</td><td>This crate (fixed for a crate release)</td><td>The newest API version the crate knows.</td></tr>
+</tbody></table>
+</div>
+<p>The names are close, the roles are not:</p>
+<ul>
+<li>The <strong>client library</strong> is what connects to a cluster. A client library only
+talks to clusters of its own release line (same <code>major.minor</code>: a 7.3 library
+talks to any 7.3.x cluster, not to a 7.1 or a 7.4 one).</li>
+<li>The <strong>API version</strong> is not a network or cluster property. It never decides
+which cluster can be reached. It is a contract between the application and
+the client library: “behave as FoundationDB did at version N”.</li>
+</ul>
+<h3 id="why-the-api-version-exists"><a class="doc-anchor" href="#why-the-api-version-exists">§</a>Why the API version exists</h3>
+<p>FoundationDB sometimes changes what an existing call does. An application
+written for the old behavior would silently break the day the client library is
+upgraded. To prevent that, every client library still implements the old
+behaviors and asks the application which one it was written for. That answer
+is the API version.</p>
+<p>Changes that depend on the API version, as examples:</p>
+<div><table><thead><tr><th>From API version</th><th>Change</th></tr></thead><tbody>
+<tr><td>510</td><td>The atomic operations <code>AND</code> and <code>MIN</code> treat a missing key differently.</td></tr>
+<tr><td>520</td><td>Versionstamped keys and values carry a 4-byte offset instead of a 2-byte one.</td></tr>
+<tr><td>610</td><td><code>on_error</code> with a non-retryable error puts the transaction in an error state instead of partially resetting it. The timeout and retry options are no longer reset by <code>on_error</code>.</td></tr>
+<tr><td>630</td><td>Reads in <code>\xff\xff</code> are served by the special key space (conflicting keys, conflict ranges, and more).</td></tr>
+<tr><td>700</td><td>Committing a transaction no longer partially resets it.</td></tr>
+<tr><td>730</td><td>With the multi-version client, an external client library that fails to load is an error instead of being ignored.</td></tr>
+</tbody></table>
+</div>
+<p>So selecting API version 710 on a 7.4 library gives the behavior of 7.1, and
+upgrading <code>libfdb_c</code> does not change what the application observes. The
+complete list is in the upstream <a href="https://apple.github.io/foundationdb/api-version-upgrade-guide.html">API version upgrade guide</a>.</p>
+<p>The API version does not hide functions: a method of this crate works at any
+API version as long as the installed library has the C function behind it (see
+<a href="#methods-that-need-a-recent-library">Methods that need a recent library</a>).</p>
+<h3 id="the-rules"><a class="doc-anchor" href="#the-rules">§</a>The rules</h3>
+<ol>
+<li><strong>Library and cluster: same release line.</strong> Otherwise the application does
+not fail, it waits: the client keeps trying to connect. Reaching a cluster of
+another line takes the <a href="#the-multi-version-client">multi-version client</a>.</li>
+<li><strong>API version ≤ what the installed library supports.</strong>
+<a href="fn.get_max_api_version.html" title="fn foundationdb::api::get_max_api_version"><code>get_max_api_version</code></a> gives that maximum: 710 for a 7.1 library, 740 for a
+7.4 one.</li>
+<li><strong>API version ≤ header version of the crate</strong> (740).</li>
+<li><strong>One API version per process, selected before anything else.</strong> It cannot be
+changed afterwards. Selecting another value fails with error 2201.</li>
+<li><strong>With the multi-version client, the API version must be supported by every
+client library that is loaded</strong>, so it is bounded by the oldest one.</li>
+<li><strong>This crate is tested from API version 610</strong>, the default with the oldest
+supported <code>libfdb_c</code> (6.1). Older API versions can be selected, and one test
+runs versionstamped operations at 510, but nothing else is verified below
+610. The versionstamp helpers of the tuple layer take the API version as an
+argument, because the offset they append changed at 520: pass them the
+version the process selected.</li>
+</ol>
+<p>The same rules apply to the official bindings. What differs is who picks the
+header version: the Go and Java bindings are released with FoundationDB and
+require a library at least as recent as themselves, while this crate caps its
+header version by what the installed library supports, so that one crate
+release loads next to any library from 6.1 to 7.4.</p>
+<h3 id="what-the-crate-does-by-default"><a class="doc-anchor" href="#what-the-crate-does-by-default">§</a>What the crate does by default</h3>
+<p>When the application selects nothing, the crate selects
+<a href="fn.get_default_api_version.html" title="fn foundationdb::api::get_default_api_version"><code>get_default_api_version</code></a>: the newest version supported by both the crate and
+the installed library.</p>
+<div><table><thead><tr><th>Installed <code>libfdb_c</code></th><th>Default API version</th></tr></thead><tbody>
+<tr><td>6.1</td><td>610</td></tr>
+<tr><td>6.2</td><td>620</td></tr>
+<tr><td>6.3</td><td>630</td></tr>
+<tr><td>7.0</td><td>700</td></tr>
+<tr><td>7.1</td><td>710</td></tr>
+<tr><td>7.3</td><td>730</td></tr>
+<tr><td>7.4</td><td>740</td></tr>
+</tbody></table>
+</div><div class="warning">
+<p>The default follows the installed library. It is convenient for tests and
+tools, but it means that upgrading <code>libfdb_c</code> also changes the behavior of the
+client, which is what the API version is meant to prevent. A production
+application should select its API version explicitly, like the official
+bindings require.</p>
+</div>
+<h3 id="selecting-the-api-version"><a class="doc-anchor" href="#selecting-the-api-version">§</a>Selecting the API version</h3>
+<p>Select it once, at the very beginning of <code>main</code>, before any
+<a href="../struct.Database.html" title="struct foundationdb::Database"><code>Database</code></a> is created:</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>foundationdb::api::FdbApiBuilder;
+
+<span class="kw">fn </span>main() -&gt; foundationdb::FdbResult&lt;()&gt; {
+    <span class="comment">// The application was written and tested against the behavior of 7.3.
+    </span>FdbApiBuilder::default().set_runtime_version(<span class="number">730</span>).build()<span class="question-mark">?</span>;
+
+    <span class="comment">// Creating a Database starts the network if needed.
+    </span><span class="kw">let </span>db = foundationdb::Database::default()<span class="question-mark">?</span>;
+    <span class="prelude-val">Ok</span>(())
+}</code></pre></div>
+<p><code>build()</code> returns a <a href="struct.NetworkBuilder.html" title="struct foundationdb::api::NetworkBuilder"><code>NetworkBuilder</code></a>, on which network options can be set
+before <code>boot()</code>. Dropping it is fine: the first <code>Database</code> starts the network.</p>
+<p>To see what a process runs with:</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>foundationdb::api;
+
+<span class="macro">println!</span>(<span class="string">"library supports up to {}"</span>, api::get_max_api_version());
+<span class="macro">println!</span>(<span class="string">"default would be {}"</span>, api::get_default_api_version());
+<span class="macro">println!</span>(<span class="string">"selected: {:?}"</span>, api::get_selected_api_version());</code></pre></div>
+<h3 id="setups"><a class="doc-anchor" href="#setups">§</a>Setups</h3><h4 id="one-cluster-library-of-the-same-release-line"><a class="doc-anchor" href="#one-cluster-library-of-the-same-release-line">§</a>One cluster, library of the same release line</h4>
+<p>The common case. Install the <code>libfdb_c</code> of the release line of the cluster and
+select the API version the application was tested with, at most the one of that
+line.</p>
+<div><table><thead><tr><th>Cluster</th><th>Install <code>libfdb_c</code></th><th>Select API version</th></tr></thead><tbody>
+<tr><td>7.4.x</td><td>7.4.x</td><td>up to 740</td></tr>
+<tr><td>7.3.x</td><td>7.3.x</td><td>up to 730</td></tr>
+<tr><td>7.1.x</td><td>7.1.x</td><td>up to 710</td></tr>
+<tr><td>6.3.x</td><td>6.3.x</td><td>up to 630</td></tr>
+</tbody></table>
+</div><h4 id="upgrading-a-cluster-without-stopping-the-application"><a class="doc-anchor" href="#upgrading-a-cluster-without-stopping-the-application">§</a>Upgrading a cluster without stopping the application</h4>
+<p>Example: from 7.1 to 7.3.</p>
+<ol>
+<li>Keep the API version at 710 (select it explicitly if the application relied
+on the default).</li>
+<li>Give the application both client libraries: one is the installed
+<code>libfdb_c</code>, the other is loaded through the
+<a href="#the-multi-version-client">multi-version client</a>. Restart it. It still
+talks to the 7.1 cluster.</li>
+<li>Upgrade the cluster. The client switches to the 7.3 library by itself.
+Operations in flight fail with error 1039 (<code>cluster_version_changed</code>), which
+is retryable: <a href="../struct.Database.html#method.run" title="method foundationdb::Database::run"><code>Database::run</code></a> retries it. During a
+commit, treat it like <code>commit_unknown_result</code>.</li>
+<li>Once the cluster is upgraded for good, remove the 7.1 library.</li>
+<li>Only then, raise the API version to 730 if the application wants the new
+behavior. Raising it earlier would make the 7.1 library unusable, and the
+application would lose the cluster.</li>
+</ol>
+<h4 id="one-application-clusters-of-several-release-lines"><a class="doc-anchor" href="#one-application-clusters-of-several-release-lines">§</a>One application, clusters of several release lines</h4>
+<p>The same as step 2 above, permanently: one installed library, the others as
+external clients, and an API version that the oldest library supports.</p>
+<h4 id="simulation-workloads"><a class="doc-anchor" href="#simulation-workloads">§</a>Simulation workloads</h4>
+<p>A workload of <code>foundationdb-simulation</code> runs inside <code>fdbserver</code> and uses the
+<code>libfdb_c</code> of that very <code>fdbserver</code>. There is nothing to install or select: the
+registration macros select the newest API version supported by both the crate
+and that library.</p>
+<h3 id="the-multi-version-client"><a class="doc-anchor" href="#the-multi-version-client">§</a>The multi-version client</h3>
+<p>The installed library can load other client libraries and route every call to
+the one that speaks the protocol of the cluster. The other libraries are given
+with the network options <code>ExternalClientLibrary</code> (one file) or
+<code>ExternalClientDirectory</code> (a directory):</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>foundationdb::api::FdbApiBuilder;
+<span class="kw">use </span>foundationdb::options::NetworkOption;
+
+<span class="kw">fn </span>main() -&gt; foundationdb::FdbResult&lt;()&gt; {
+    <span class="comment">// 7.4 is installed, a 7.1 library is in the directory: 710 is the newest
+    // API version that both support.
+    </span><span class="kw">let </span>network = FdbApiBuilder::default()
+        .set_runtime_version(<span class="number">710</span>)
+        .build()<span class="question-mark">?
+        </span>.set_option(NetworkOption::ExternalClientDirectory(
+            <span class="string">"/usr/lib/foundationdb/multiversion"</span>.to_string(),
+        ))<span class="question-mark">?</span>;
+    <span class="kw">let </span>_guard = network.boot()<span class="question-mark">?</span>;
+
+    <span class="kw">let </span>db = foundationdb::Database::default()<span class="question-mark">?</span>;
+    <span class="prelude-val">Ok</span>(())
+}</code></pre></div>
+<p>The same options can come from the environment, without any code: the client
+library reads <code>FDB_NETWORK_OPTION_&lt;OPTION_NAME&gt;</code> variables when the first
+network option is set or, at the latest, when the network is set up:</p>
+<div class="example-wrap"><pre class="language-text"><code>FDB_NETWORK_OPTION_EXTERNAL_CLIENT_DIRECTORY=/usr/lib/foundationdb/multiversion</code></pre></div>
+<p>Things to know:</p>
+<ul>
+<li>The API version must be supported by every library. Below API version 730 a
+library that cannot be used is skipped silently, and the cluster it was meant
+for is simply never reached. From 730 it is an error.</li>
+<li>Give one library per release line. Two patch releases of the same line are
+both compatible with the cluster, and the client may not pick the newest.</li>
+<li>Each library runs its own network thread and writes its own trace files.</li>
+<li>The right library is only known once the client reached the cluster, so the
+first operations can fail with <code>cluster_version_changed</code> (retryable).</li>
+</ul>
+<h3 id="methods-that-need-a-recent-library"><a class="doc-anchor" href="#methods-that-need-a-recent-library">§</a>Methods that need a recent library</h3>
+<p>The API version does not decide whether a function exists, the installed
+library does. The crate never links a C function newer than 6.1: it looks it up
+when it is called, and the method fails with error 2108
+(<code>unsupported_operation</code>) when the library does not have it.</p>
+<div><table><thead><tr><th>Method</th><th>Needs <code>libfdb_c</code></th></tr></thead><tbody>
+<tr><td><code>Transaction::get_approximate_size</code></td><td>6.2</td></tr>
+<tr><td><code>Transaction::get_estimated_range_size_bytes</code></td><td>6.3</td></tr>
+<tr><td><code>Database::get_main_thread_busyness</code>, <code>Transaction::get_range_split_points</code></td><td>7.0</td></tr>
+<tr><td><code>Transaction::get_mapped_range</code>, <code>Transaction::get_mapped_ranges</code></td><td>7.1</td></tr>
+<tr><td><code>Database::get_client_status</code></td><td>7.3</td></tr>
+</tbody></table>
+</div>
+<p>Three methods depend on the API version instead, because they read the special
+key space: <code>Transaction::conflicting_keys</code>, <code>Transaction::read_conflict_ranges</code>
+and <code>Transaction::write_conflict_ranges</code> need API version 630 or newer, and
+fail with error 2004 (<code>key_outside_legal_range</code>) below.</p>
+<p>Options follow the installed library too: the crate exposes the options of
+7.4, and an option newer than the installed library is refused or ignored by
+it, whatever the API version.</p>
+<h3 id="migrating-from-the-fdb-x_y-features"><a class="doc-anchor" href="#migrating-from-the-fdb-x_y-features">§</a>Migrating from the <code>fdb-X_Y</code> features</h3>
+<p>Up to 0.12 the crate was compiled for one FoundationDB release, chosen with a
+cargo feature (<code>fdb-7_1</code>, <code>fdb-7_3</code>, …). There is now a single build and the
+features are gone.</p>
+<ol>
+<li>
+<p><strong>Remove the features from <code>Cargo.toml</code></strong>: <code>fdb-5_1</code> to <code>fdb-7_4</code> and
+<code>embedded-fdb-include</code>. Cargo refuses a feature that does not exist, so the
+build tells you where they are. <code>uuid</code>, <code>num-bigint</code>, <code>trace</code> and <code>recipes</code>
+are unchanged.</p>
+<div class="example-wrap"><pre class="language-toml"><code># before
+foundationdb = { version = &quot;0.12&quot;, features = [&quot;embedded-fdb-include&quot;, &quot;fdb-7_1&quot;] }
+# after
+foundationdb = &quot;0.13&quot;</code></pre></div></li>
+<li>
+<p><strong>Pin the API version if the feature was older than the installed
+library.</strong> The feature also fixed the default API version: <code>fdb-7_1</code> meant
+710, whatever library was installed. The default now follows the library
+(730 next to a 7.3 library). To keep the behavior you had, select the old
+value explicitly, as shown in
+<a href="#selecting-the-api-version">Selecting the API version</a>.</p>
+</li>
+<li>
+<p><strong>Do not change the installed <code>libfdb_c</code>.</strong> A library from 6.1 to 7.4 keeps
+working. With <code>libfdb_c</code> 5.1, 5.2 or 6.0, stay on 0.12: these need the
+Cluster API, which is gone, together with <code>Database::new_compat</code> and the
+<code>Cluster</code> type. Use <code>Database::new</code> or <code>Database::default</code>.</p>
+</li>
+<li>
+<p><strong>Expect methods instead of compile errors.</strong> Every method now exists in
+every build. One that the installed library cannot serve fails at runtime
+with error 2108, or 2004 for the special key space reads (see
+<a href="#methods-that-need-a-recent-library">Methods that need a recent library</a>),
+where it used not to compile.</p>
+</li>
+<li>
+<p><strong>Simulation workloads</strong> (<code>foundationdb-simulation</code>): remove <code>fdb-7_1</code>,
+<code>fdb-7_3</code>, <code>cpp-abi</code> and <code>fdb-docker</code>. Only the C workload ABI remains, which
+needs <code>fdbserver</code> 7.4.6 or newer and <code>useCAPI = true</code> in the test file.
+Workloads for <code>fdbserver</code> 7.1 and 7.3 stay on the previous release of
+<code>foundationdb-simulation</code>.</p>
+</li>
+<li>
+<p><strong><code>foundationdb-sys</code> users</strong>: the functions newer than 6.1 are no longer
+<code>extern</code> declarations. Get them through <code>foundationdb_sys::late</code>, which
+returns <code>None</code> when the loaded library does not have them.</p>
+</li>
+</ol>
+<h3 id="errors-and-what-they-mean"><a class="doc-anchor" href="#errors-and-what-they-mean">§</a>Errors and what they mean</h3><div><table><thead><tr><th>Code</th><th>Name</th><th>Meaning here</th></tr></thead><tbody>
+<tr><td>2201</td><td><code>api_version_already_set</code></td><td>The process already selected another API version.</td></tr>
+<tr><td>2202</td><td><code>api_version_invalid</code></td><td>The requested API version is newer than <a href="fn.get_default_api_version.html" title="fn foundationdb::api::get_default_api_version"><code>get_default_api_version</code></a>. Install a newer <code>libfdb_c</code>, or select a lower version.</td></tr>
+<tr><td>2203</td><td><code>api_version_not_supported</code></td><td>A client library refuses this API version. With the multi-version client and API version 730 or newer, it can come from an external library that is older than the API version.</td></tr>
+<tr><td>2204</td><td><code>api_function_missing</code></td><td>With the multi-version client and API version 730 or newer: an external library lacks a function that the API version requires. Select an API version that this library supports.</td></tr>
+<tr><td>2108</td><td><code>unsupported_operation</code></td><td>The installed library is older than the function behind the method.</td></tr>
+<tr><td>2004</td><td><code>key_outside_legal_range</code></td><td>Among other causes: a special key space read below API version 630.</td></tr>
+<tr><td>1039</td><td><code>cluster_version_changed</code></td><td>The multi-version client switched to another library. Retryable.</td></tr>
+</tbody></table>
+</div>
+<p>No error at all, and transactions that never complete: check rule 1 first. A
+library that cannot speak to the cluster keeps waiting for one that it
+understands.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.FdbApiBuilder.html" title="struct foundationdb::api::FdbApiBuilder">FdbApi<wbr>Builder</a></dt><dd>A Builder with which different versions of the Fdb C API can be initialized</dd><dt><a class="struct" href="struct.NetworkAutoStop.html" title="struct foundationdb::api::NetworkAutoStop">Network<wbr>Auto<wbr>Stop</a></dt><dd>Kept for backward compatibility: dropping it does nothing.</dd><dt><a class="struct" href="struct.NetworkBuilder.html" title="struct foundationdb::api::NetworkBuilder">Network<wbr>Builder</a></dt><dd>A Builder to configure network options and start the network event loop.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.disable_stop_on_exit.html" title="fn foundationdb::api::disable_stop_on_exit">disable_<wbr>stop_<wbr>on_<wbr>exit</a></dt><dd>Disables the automatic network stop at process exit.</dd><dt><a class="fn" href="fn.get_default_api_version.html" title="fn foundationdb::api::get_default_api_version">get_<wbr>default_<wbr>api_<wbr>version</a></dt><dd>Returns the newest API version usable in this process: the one the
+bindings were built for (<code>foundationdb_sys::FDB_API_VERSION</code>), capped by the
+maximum the loaded <code>libfdb_c</code> supports.</dd><dt><a class="fn" href="fn.get_max_api_version.html" title="fn foundationdb::api::get_max_api_version">get_<wbr>max_<wbr>api_<wbr>version</a></dt><dd>Returns the max api version of the underlying Fdb C API Client</dd><dt><a class="fn" href="fn.get_selected_api_version.html" title="fn foundationdb::api::get_selected_api_version">get_<wbr>selected_<wbr>api_<wbr>version</a></dt><dd>Returns the API version this crate selected for the process, or <code>None</code> when
+it did not select one yet (nothing was booted, no <a href="../struct.Database.html" title="struct foundationdb::Database"><code>crate::Database</code></a> was
+created) or when the application selected it by calling the C API itself.</dd><dt><a class="fn" href="fn.network_run_error.html" title="fn foundationdb::api::network_run_error">network_<wbr>run_<wbr>error</a></dt><dd>Returns the error reported by the network event loop, if it stopped with one.</dd><dt><a class="fn" href="fn.stop_network.html" title="fn foundationdb::api::stop_network">stop_<wbr>network</a></dt><dd>Stops the FoundationDB network and joins the network thread.</dd></dl></section></div></main></body></html>

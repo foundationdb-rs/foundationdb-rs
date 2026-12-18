@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["disable_stop_on_exit","get_max_api_version","network_run_error","stop_network"],"struct":["FdbApiBuilder","NetworkAutoStop","NetworkBuilder"]};
+window.SIDEBAR_ITEMS = {"fn":["disable_stop_on_exit","get_default_api_version","get_max_api_version","get_selected_api_version","network_run_error","stop_network"],"struct":["FdbApiBuilder","NetworkAutoStop","NetworkBuilder"]};

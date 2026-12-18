@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["fdb_database_get_client_status","fdb_database_get_main_thread_busyness","fdb_future_get_int64","fdb_future_get_key_array","fdb_future_get_mappedkeyvalue_array","fdb_future_get_version","fdb_transaction_get_approximate_size","fdb_transaction_get_estimated_range_size_bytes","fdb_transaction_get_mapped_range","fdb_transaction_get_range_split_points"]};

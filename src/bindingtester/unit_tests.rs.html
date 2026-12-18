@@ -924,7 +924,7 @@
 <a href=#924 id=924 data-nosnippet>924</a>    </span><span class="kw">fn </span>unit_tests_pass() {
 <a href=#925 id=925 data-nosnippet>925</a>        <span class="kw">let _ </span>= env_logger::builder().is_test(<span class="bool-val">true</span>).try_init();
 <a href=#926 id=926 data-nosnippet>926</a>        futures::executor::block_on(<span class="kw">async </span>{
-<a href=#927 id=927 data-nosnippet>927</a>            <span class="kw">let </span>db = Database::new_compat(<span class="prelude-val">None</span>).<span class="kw">await</span>.expect(<span class="string">"cannot open fdb"</span>);
+<a href=#927 id=927 data-nosnippet>927</a>            <span class="kw">let </span>db = Database::new(<span class="prelude-val">None</span>).expect(<span class="string">"cannot open fdb"</span>);
 <a href=#928 id=928 data-nosnippet>928</a>            run_unit_tests(<span class="kw-2">&amp;</span>db).<span class="kw">await</span>.expect(<span class="string">"unit tests failed"</span>);
 <a href=#929 id=929 data-nosnippet>929</a>        });
 <a href=#930 id=930 data-nosnippet>930</a>    }

@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"attr":["cfg_api_versions"]};
