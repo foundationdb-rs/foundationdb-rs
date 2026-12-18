@@ -52,6 +52,18 @@ async fn late_functions_work_or_are_unsupported() -> FdbResult<()> {
         db.get_main_thread_busyness().await,
     );
 
+    check(
+        "get_tag_throttled_duration",
+        730,
+        trx.get_tag_throttled_duration().await,
+    );
+    check("get_total_cost", 730, trx.get_total_cost().await);
+    check(
+        "get_server_protocol",
+        700,
+        db.get_server_protocol(None).await,
+    );
+
     // A mapped range has requirements of its own where it exists (see
     // tests/range.rs), so only the unsupported side is checked here.
     if !common::fdb_at_least(710) {
