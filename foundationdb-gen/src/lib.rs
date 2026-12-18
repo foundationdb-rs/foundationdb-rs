@@ -148,7 +148,6 @@ impl FdbScope {
     fn c_enum_prefix(&self) -> &'static str {
         match self.name.as_str() {
             "NetworkOption" => "FDBNetworkOption_FDB_NET_OPTION_",
-            "ClusterOption" => "FDBClusterOption_FDB_CLUSTER_OPTION_",
             "DatabaseOption" => "FDBDatabaseOption_FDB_DB_OPTION_",
             "TransactionOption" => "FDBTransactionOption_FDB_TR_OPTION_",
             "StreamingMode" => "FDBStreamingMode_FDB_STREAMING_MODE_",
@@ -161,7 +160,6 @@ impl FdbScope {
 
     fn apply_arg_name(&self) -> Option<&'static str> {
         let s = match self.name.as_str() {
-            "ClusterOption" => "FDBCluster",
             "DatabaseOption" => "FDBDatabase",
             "TransactionOption" => "FDBTransaction",
             _ => return None,
@@ -172,7 +170,6 @@ impl FdbScope {
     fn apply_fn_name(&self) -> Option<&'static str> {
         let s = match self.name.as_str() {
             "NetworkOption" => "fdb_network_set_option",
-            "ClusterOption" => "fdb_cluster_set_option",
             "DatabaseOption" => "fdb_database_set_option",
             "TransactionOption" => "fdb_transaction_set_option",
             _ => return None,
@@ -332,59 +329,8 @@ where
     panic!("unexpected end of token");
 }
 
-#[cfg(all(not(feature = "embedded-fdb-include"), target_os = "linux"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("/usr/include/foundationdb/fdb.options");
-
-#[cfg(all(not(feature = "embedded-fdb-include"), target_os = "macos"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("/usr/local/include/foundationdb/fdb.options");
-
-#[cfg(all(not(feature = "embedded-fdb-include"), target_os = "windows"))]
-const OPTIONS_DATA: &[u8] =
-    include_bytes!("C:/Program Files/foundationdb/include/foundationdb/fdb.options");
-
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-5_1"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/510/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-5_2"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/520/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-6_0"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/600/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-6_1"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/610/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-6_2"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/620/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-6_3"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/630/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-7_0"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/700/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-7_1"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/710/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-7_3"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/730/fdb.options");
-#[cfg(all(feature = "embedded-fdb-include", feature = "fdb-7_4"))]
-const OPTIONS_DATA: &[u8] = include_bytes!("../include/740/fdb.options");
-
-// Compile error when no version feature is specified
-#[cfg(not(any(
-    feature = "fdb-5_1",
-    feature = "fdb-5_2",
-    feature = "fdb-6_0",
-    feature = "fdb-6_1",
-    feature = "fdb-6_2",
-    feature = "fdb-6_3",
-    feature = "fdb-7_0",
-    feature = "fdb-7_1",
-    feature = "fdb-7_3",
-    feature = "fdb-7_4",
-)))]
-compile_error!(
-    "foundationdb-gen requires a version feature to be specified.\n\
-     \n\
-     Available version features: fdb-5_1, fdb-5_2, fdb-6_0, fdb-6_1, fdb-6_2, fdb-6_3, fdb-7_0, fdb-7_1, fdb-7_3, fdb-7_4\n\
-     \n\
-     Examples:\n\
-     - With embedded include: features = [\"embedded-fdb-include\", \"fdb-7_4\"]\n\
-     - With system install: features = [\"fdb-7_4\"]"
-);
+/// The embedded `fdb.options`, always the one of the newest supported FoundationDB release.
+const OPTIONS_DATA: &[u8] = include_bytes!("../include/fdb.options");
 
 pub fn emit(w: &mut impl fmt::Write) -> fmt::Result {
     let mut reader = OPTIONS_DATA;

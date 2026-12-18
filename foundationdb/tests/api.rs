@@ -20,7 +20,7 @@ fn test_network_lifecycle() {
     let _guard2 = foundationdb::boot().expect("boot must be idempotent");
 
     // Negative integer sentinels must retain their sign in the native payload.
-    futures::executor::block_on(foundationdb::Database::new_compat(None))
+    foundationdb::Database::new(None)
         .expect("failed to create database")
         .create_trx()
         .expect("failed to create transaction")
@@ -55,7 +55,7 @@ fn test_network_lifecycle() {
         .map(drop)
         .expect_err("boot after stop must fail");
     assert_eq!(err.code(), 2025);
-    let err = futures::executor::block_on(foundationdb::Database::new_compat(None))
+    let err = foundationdb::Database::new(None)
         .map(drop)
         .expect_err("creating a database after stop must fail");
     assert_eq!(err.code(), 2025);

@@ -95,10 +95,3 @@ fail the run on purpose, call `context.trace(Severity::Error, ...)` directly.
   field named `file`, `line`, `target`, or `message` collides with the meta
   keys this crate prepends (and `type`, `time`, `machine`, ... collide with
   TraceEvent's own reserved keys). Duplicate keys are kept as-is in the JSON.
-
-## Features
-
-One FDB version feature must be selected: `fdb-7_1`, `fdb-7_3`, or `fdb-7_4`.
-`embedded-fdb-include` (on by default) compiles without a local FoundationDB
-install. These simply forward to the matching `foundationdb-simulation`
-features.

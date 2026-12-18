@@ -18,10 +18,10 @@ jobs:
         uses: cachix/install-nix-action@v32
 
       - name: Find MSRV
-        run: nix develop .. -c cargo msrv find -- cargo check --features num-bigint,embedded-fdb-include,fdb-7_4 --no-default-features
+        run: nix develop .. -c cargo msrv find -- cargo check --features num-bigint --no-default-features
         working-directory: ./foundationdb
 
       - name: Verify MSRV
-        run: nix develop .. -c cargo msrv verify -- cargo check --features num-bigint,embedded-fdb-include,fdb-7_4 --no-default-features
+        run: nix develop .. -c cargo msrv verify -- cargo check --features num-bigint --no-default-features
         working-directory: ./foundationdb
 

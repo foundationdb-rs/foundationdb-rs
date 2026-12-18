@@ -12,7 +12,7 @@ async fn versionstamped_mutations_support_runtime_api_510() {
         .set_runtime_version(510)
         .build()
         .expect("select API 510");
-    let db = Database::new_compat(None).await.expect("open database");
+    let db = Database::new(None).expect("open database");
     let run_id = uuid::Uuid::new_v4().to_string();
     let prefix = ("test-versionstamp-api-510", run_id.as_str());
     let subspace = Subspace::from(prefix);

@@ -76,7 +76,8 @@ pub enum AttemptOutcome {
 /// was set on the transaction.
 #[derive(Debug, Clone, Default)]
 pub enum ConflictKeys {
-    /// The attempt did not fail on a commit conflict, so nothing was read.
+    /// Nothing was read: the attempt did not fail on a commit conflict, or the
+    /// API version is below 630, where the special keyspace does not exist.
     #[default]
     NotRequested,
     /// The special keyspace was read. The list is empty when

@@ -414,6 +414,11 @@ impl RunnerHooks for MetricsHooks {
         if err.code() == NOT_COMMITTED {
             self.metrics.increment_conflict_count();
         }
+        // The special keyspace is only served from API version 630: below, the
+        // read is known to fail, so it is skipped and nothing is recorded.
+        if crate::api::get_selected_api_version().is_some_and(|version| version < 630) {
+            return Ok(());
+        }
         // Reading from the \xff\xff/transaction/conflicting_keys/ special keyspace is
         // resolved client-side — no network round-trip to the cluster. The future still
         // goes through the FDB network thread event loop, but the data comes from an

@@ -32,7 +32,9 @@ impl TryFrom<FdbFutureHandle> for FdbKeys {
         let mut keys = std::ptr::null();
         let mut len = 0;
 
-        error::eval(unsafe { fdb_sys::fdb_future_get_key_array(f.as_ptr(), &mut keys, &mut len) })?;
+        let get_key_array =
+            fdb_sys::late::fdb_future_get_key_array().ok_or_else(error::unsupported_operation)?;
+        error::eval(unsafe { get_key_array(f.as_ptr(), &mut keys, &mut len) })?;
 
         Ok(FdbKeys {
             _f: f,

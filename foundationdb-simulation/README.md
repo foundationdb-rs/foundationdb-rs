@@ -3,13 +3,11 @@
 This crate provides the tools to write Rust workloads that can be loaded and executed in the
 official FoundationDB simulator, allowing for rigorous and deterministic testing of Rust layers.
 
-> ⚠️ **The C API path requires fdbserver 7.4.6 or newer.** When built with `fdb-7_4` and
-> `useCAPI=true`, this crate targets the external-workload C ABI shipped in fdbserver **7.4.6**
-> (virtual tables, `api_version`, `WorkloadContext::delay`). That ABI change was not accompanied
-> by an `FDB_API_VERSION` bump, so running against 7.4.3 / 7.4.4 / 7.4.5 (older, incompatible C
-> ABI) SIGSEGVs at workload start. See
-> [issue #459](https://github.com/foundationdb-rs/foundationdb-rs/issues/459) and the version
-> compatibility note below.
+> ⚠️ **fdbserver 7.4.6 or newer is required.** This crate targets the external-workload C ABI
+> shipped in fdbserver **7.4.6** (virtual tables, `api_version`, `WorkloadContext::delay`). That
+> ABI change was not accompanied by an `FDB_API_VERSION` bump, so running against 7.4.3 / 7.4.4 /
+> 7.4.5 (older, incompatible C ABI) SIGSEGVs at workload start. See
+> [issue #459](https://github.com/foundationdb-rs/foundationdb-rs/issues/459).
 
 ## How It Works
 
@@ -19,32 +17,23 @@ to drive the workload.
 
 Originally, `ExternalWorkload` used a C++ interface. This is cumbersome because the C++ ABI is not
 stable and most languages do not interoperate with it easily. As of FoundationDB 7.4, the
-`ExternalWorkload` supports a pure C interface, which this crate targets. For backwards
-compatibility with FoundationDB 7.1 and 7.3, a C++ shim can be compiled to translate the C
-interface back to the C++ one.
-
-### For FoundationDB 7.4.6 and Newer (Recommended)
+`ExternalWorkload` supports a pure C interface, which is the only one this crate targets:
 
 - Uses a pure C API (FFI-safe).
 - **No need** to build inside the official FoundationDB Docker image.
 - Requires setting `useCAPI=true` in the test configuration file.
-- Results in faster build times and a simpler setup.
 
-> **fdbserver 7.4.6 or newer is required for the C API path** (`fdb-7_4` + `useCAPI=true`).
-> The external-workload C ABI gained virtual tables, an `api_version` field and
-> `WorkloadContext::delay` in fdbserver **7.4.6**, and this change was *not* accompanied by an
-> `FDB_API_VERSION` bump. Patch releases 7.4.3 / 7.4.4 / 7.4.5 ship the previous, incompatible C
-> ABI: loading a `fdb-7_4` workload there with `useCAPI=true` SIGSEGVs at workload start (see
-> [issue #459](https://github.com/foundationdb-rs/foundationdb-rs/issues/459)). To target 7.4.5 or
-> earlier, use a matching older crate release, or the C++ shim path below (which stays compatible
-> with the whole 7.4 series, except `WorkloadContext::delay`, which also requires 7.4.6).
+### Version requirements
 
-### For FoundationDB 7.1 and 7.3
+A workload is a client running inside `fdbserver`: the simulator hands it its own database
+object, and the `libfdb_c` the workload is linked with operates on it directly. Consequently:
 
-- Requires a C++ shim to bridge the C and C++ ABIs.
-- **Must** be built within the [official `foundationdb/build` Docker image](https://hub.docker.com/r/foundationdb/build)).
-- The linker must be set to `clang`.
-- Involves a more complex build process due to C++ ABI compatibility requirements.
+- the `libfdb_c` loaded with the workload must be **the one shipped with the `fdbserver` running
+  the simulation** (same release). A mismatch is not detected and crashes;
+- that release must be 7.4.6 or newer.
+
+To run workloads on FoundationDB 7.1 or 7.3, use `foundationdb-simulation` 0.4, the last release
+with the C++ shim.
 
 ## Setup
 
@@ -66,15 +55,10 @@ name = "myworkload"
 crate-type = ["cdylib"]
 
 [dependencies]
-# Make sure to select the feature flag for your target FDB version.
-foundationdb-simulation = { version = "...", features = ["fdb-7_4"] } # or "fdb-7_1", "fdb-7_3"
+foundationdb-simulation = { version = "..." }
 ```
 
 ## Compilation
-
-If you are targeting FoundationDB 7.1 or 7.3 (which require the C++ shim), you **must** compile
-your workload inside the official FoundationDB Docker image. Compiling outside of this environment
-will almost certainly lead to segmentation faults at runtime due to C++ ABI mismatches.
 
 Compile your workload using the standard Cargo commands. This will create a shared object in
 `./target/release/` (`./target/debug/`). The filename will be `lib<name>.so`, where `<name>` is
@@ -295,8 +279,7 @@ export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR"
 source <(cargo llvm-cov show-env --sh --release)
 cargo llvm-cov clean --workspace
 
-cargo build --locked --release -p foundationdb-simulation --example atomic \
-  --features embedded-fdb-include,fdb-7_4
+cargo build --locked --release -p foundationdb-simulation --example atomic
 
 config="$CARGO_TARGET_DIR/atomic-coverage.toml"
 sed "s#libraryPath = './target/release/examples'#libraryPath = '$CARGO_TARGET_DIR/release/examples'#" \
@@ -314,15 +297,16 @@ callbacks, so a simulation failure or timeout before that callback has no profil
 
 # Common Mistakes
 
-* **Compiling C++ shim outside of the Docker.** C++ ABI is extremely environment-dependent, not
-  compiling in the exact same environment as the other half of the interface will probably result
-  in segmentation faults or mangled strings that will trigger unrecoverable errors.
+* **Loading a `libfdb_c` from another release than `fdbserver`.** The workload and the simulator
+  share C++ objects through `libfdb_c`, so both must come from the same FoundationDB release.
+  Check `LD_LIBRARY_PATH` if the simulation crashes as soon as the workload touches the database.
 
 * **Forgetting to read all options.** Any custom option in the configuration that is not read will
   trigger a `Workload had invalid options.` error.
 
-* **Forgetting useCAPI=true.** If the `fdbserver` used supports the C API, you still need to add
-  explicitely this option, otherwise the `ExternalWorkload` will try to load the C++ symbol.
+* **Forgetting useCAPI=true.** You need to add this option explicitly, otherwise the
+  `ExternalWorkload` tries to use the C++ interface, which this crate does not implement: the
+  simulation exits with a message asking for `useCAPI = true`.
 
 * **Using pointers or references after a phase ends.** After each phase, the simulator may move or
   deallocate memory. Any pointers or references to FoundationDB objects become invalid. You must

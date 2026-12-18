@@ -31,13 +31,9 @@ use std::pin::Pin;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-#[cfg_api_versions(min = 700)]
 pub use crate::fdb_keys::FdbKeys;
 use crate::from_raw_fdb_slice;
-#[cfg_api_versions(min = 710)]
 pub use crate::mapped_key_values::MappedKeyValues;
-use fdb_sys::if_cfg_api_versions;
-use foundationdb_macros::cfg_api_versions;
 use foundationdb_sys as fdb_sys;
 use futures::prelude::*;
 use futures::task::{AtomicWaker, Context, Poll};
@@ -538,13 +534,13 @@ impl TryFrom<FdbFutureHandle> for i64 {
 
     fn try_from(f: FdbFutureHandle) -> FdbResult<Self> {
         let mut version: i64 = 0;
-        error::eval(unsafe {
-            if_cfg_api_versions!(min = 620 => {
-                fdb_sys::fdb_future_get_int64(f.as_ptr(), &mut version)
-            } else {
-                fdb_sys::fdb_future_get_version(f.as_ptr(), &mut version)
-            })
-        })?;
+        // fdb_future_get_int64 replaced fdb_future_get_version in 6.2; a 6.1
+        // library only has the latter, and only runs below API version 620,
+        // where it is still usable.
+        let get_int64 = fdb_sys::late::fdb_future_get_int64()
+            .or_else(fdb_sys::late::fdb_future_get_version)
+            .ok_or_else(error::unsupported_operation)?;
+        error::eval(unsafe { get_int64(f.as_ptr(), &mut version) })?;
         Ok(version)
     }
 }
@@ -553,6 +549,30 @@ impl TryFrom<FdbFutureHandle> for () {
     type Error = FdbError;
     fn try_from(_f: FdbFutureHandle) -> FdbResult<Self> {
         Ok(())
+    }
+}
+
+/// The future of an operation backed by a C function that the loaded
+/// `libfdb_c` may be too old to provide (see `foundationdb_sys::late`): the
+/// regular [`FdbFuture`], or an immediate `unsupported_operation` (2108) error.
+pub(crate) type MaybeUnsupported<T> =
+    futures::future::Either<FdbFuture<T>, futures::future::Ready<FdbResult<T>>>;
+
+/// Builds a [`MaybeUnsupported`] from the future returned by a late C
+/// function, `None` when the loaded `libfdb_c` does not provide that function.
+///
+/// # Safety
+///
+/// Same contract as [`FdbFuture::new`] for a `Some` pointer.
+pub(crate) unsafe fn maybe_unsupported<T>(f: Option<*mut fdb_sys::FDBFuture>) -> MaybeUnsupported<T>
+where
+    T: TryFrom<FdbFutureHandle, Error = FdbError> + Unpin,
+{
+    match f {
+        Some(f) => futures::future::Either::Left(unsafe { FdbFuture::new(f) }),
+        None => futures::future::Either::Right(futures::future::ready(Err(
+            error::unsupported_operation(),
+        ))),
     }
 }
 

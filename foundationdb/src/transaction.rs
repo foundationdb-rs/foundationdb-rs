@@ -26,7 +26,6 @@ use crate::metrics::{AttemptOutcome, MetricKey, TransactionMetrics};
 use crate::options;
 
 use crate::{FdbError, FdbResult, error};
-use foundationdb_macros::cfg_api_versions;
 
 use crate::error::FdbBindingError;
 
@@ -34,8 +33,10 @@ use futures::{
     Future, FutureExt, Stream, TryFutureExt, TryStreamExt, future, future::Either, stream,
 };
 
-#[cfg_api_versions(min = 610)]
 const METADATA_VERSION_KEY: &[u8] = b"\xff/metadataVersion";
+
+/// `key_outside_legal_range`
+const KEY_OUTSIDE_LEGAL_RANGE: i32 = 2004;
 
 /// Special keyspace prefix for conflicting keys.
 const CONFLICTING_KEYS_PREFIX: &[u8] = b"\xff\xff/transaction/conflicting_keys/";
@@ -43,15 +44,11 @@ const CONFLICTING_KEYS_PREFIX: &[u8] = b"\xff\xff/transaction/conflicting_keys/"
 const CONFLICTING_KEYS_END: &[u8] = b"\xff\xff/transaction/conflicting_keys/\xff\xff";
 
 /// Special keyspace prefix for the read conflict ranges of a transaction.
-#[cfg_api_versions(min = 630)]
 const READ_CONFLICT_RANGE_PREFIX: &[u8] = b"\xff\xff/transaction/read_conflict_range/";
-#[cfg_api_versions(min = 630)]
 const READ_CONFLICT_RANGE_END: &[u8] = b"\xff\xff/transaction/read_conflict_range/\xff\xff";
 
 /// Special keyspace prefix for the write conflict ranges of a transaction.
-#[cfg_api_versions(min = 630)]
 const WRITE_CONFLICT_RANGE_PREFIX: &[u8] = b"\xff\xff/transaction/write_conflict_range/";
-#[cfg_api_versions(min = 630)]
 const WRITE_CONFLICT_RANGE_END: &[u8] = b"\xff\xff/transaction/write_conflict_range/\xff\xff";
 
 /// A key range reported by one of the conflict-range special keyspaces.
@@ -465,7 +462,6 @@ impl RangeOption<'_> {
         Some(self)
     }
 
-    #[cfg_api_versions(min = 710)]
     pub(crate) fn next_mapped_range(mut self, kvs: &MappedKeyValues) -> Option<Self> {
         if !kvs.more() {
             return None;
@@ -1218,7 +1214,9 @@ impl Transaction {
     /// In the [attempt usage](Self::attempt_usage), a resolved batch counts as
     /// one `call_get_range` and as the bytes of the primary key-values plus the
     /// nested key-values returned by the secondary queries.
-    #[cfg_api_versions(min = 710)]
+    ///
+    /// The underlying C function exists from FoundationDB 7.1. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     #[cfg_attr(
         feature = "trace",
         tracing::instrument(level = "debug", skip(self, opt, mapper, snapshot))
@@ -1239,25 +1237,29 @@ impl Transaction {
 
         // SAFETY: The C API returns a fresh, owned future containing mapped key-value pairs.
         unsafe {
-            FdbFuture::<MappedKeyValues>::new(fdb_sys::fdb_transaction_get_mapped_range(
-                self.inner.as_ptr(),
-                key_begin.as_ptr(),
-                fdb_len(key_begin.len(), "key_begin"),
-                fdb_bool(begin.or_equal()),
-                begin.offset(),
-                key_end.as_ptr(),
-                fdb_len(key_end.len(), "key_end"),
-                fdb_bool(end.or_equal()),
-                end.offset(),
-                mapper.as_ptr(),
-                fdb_len(mapper.len(), "mapper_length"),
-                fdb_limit(opt.limit.unwrap_or(0)),
-                fdb_limit(opt.target_bytes),
-                opt.mode.code(),
-                fdb_iteration(iteration),
-                fdb_bool(snapshot),
-                fdb_bool(opt.reverse),
-            ))
+            maybe_unsupported::<MappedKeyValues>(
+                fdb_sys::late::fdb_transaction_get_mapped_range().map(|get_mapped_range| {
+                    get_mapped_range(
+                        self.inner.as_ptr(),
+                        key_begin.as_ptr(),
+                        fdb_len(key_begin.len(), "key_begin"),
+                        fdb_bool(begin.or_equal()),
+                        begin.offset(),
+                        key_end.as_ptr(),
+                        fdb_len(key_end.len(), "key_end"),
+                        fdb_bool(end.or_equal()),
+                        end.offset(),
+                        mapper.as_ptr(),
+                        fdb_len(mapper.len(), "mapper_length"),
+                        fdb_limit(opt.limit.unwrap_or(0)),
+                        fdb_limit(opt.target_bytes),
+                        opt.mode.code(),
+                        fdb_iteration(iteration),
+                        fdb_bool(snapshot),
+                        fdb_bool(opt.reverse),
+                    )
+                }),
+            )
         }
         .map(move |result| {
             if let Ok(values) = &result {
@@ -1302,7 +1304,9 @@ impl Transaction {
     /// using snapshot isolation AND disabling read-your-writes.
     ///
     /// More info can be found in the relevant [documentation](https://github.com/apple/foundationdb/wiki/Everything-about-GetMappedRange#input).
-    #[cfg_api_versions(min = 710)]
+    ///
+    /// The underlying C function exists from FoundationDB 7.1. With an older `libfdb_c`
+    /// installed, the stream yields with error 2108 (`unsupported_operation`).
     #[cfg_attr(
         feature = "trace",
         tracing::instrument(level = "debug", skip(self, opt, mapper, snapshot))
@@ -1361,7 +1365,9 @@ impl Transaction {
     }
 
     /// Get the estimated byte size of the key range based on the byte sample collected by FDB
-    #[cfg_api_versions(min = 630)]
+    ///
+    /// The underlying C function exists from FoundationDB 6.3. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     pub fn get_estimated_range_size_bytes(
         &self,
         begin: &[u8],
@@ -1369,13 +1375,19 @@ impl Transaction {
     ) -> impl Future<Output = FdbResult<i64>> + Send + Sync + Unpin + use<> {
         // SAFETY: The C API returns a fresh, owned future containing an i64 size.
         unsafe {
-            FdbFuture::<i64>::new(fdb_sys::fdb_transaction_get_estimated_range_size_bytes(
-                self.inner.as_ptr(),
-                begin.as_ptr(),
-                fdb_len(begin.len(), "begin"),
-                end.as_ptr(),
-                fdb_len(end.len(), "end"),
-            ))
+            maybe_unsupported::<i64>(
+                fdb_sys::late::fdb_transaction_get_estimated_range_size_bytes().map(
+                    |get_estimated_range_size_bytes| {
+                        get_estimated_range_size_bytes(
+                            self.inner.as_ptr(),
+                            begin.as_ptr(),
+                            fdb_len(begin.len(), "begin"),
+                            end.as_ptr(),
+                            fdb_len(end.len(), "end"),
+                        )
+                    },
+                ),
+            )
         }
     }
 
@@ -1634,21 +1646,26 @@ impl Transaction {
     /// ranges, and write conflict ranges.
     ///
     /// This can be called multiple times before the transaction is committed.
-    #[cfg_api_versions(min = 620)]
+    ///
+    /// The underlying C function exists from FoundationDB 6.2. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     pub fn get_approximate_size(
         &self,
     ) -> impl Future<Output = FdbResult<i64>> + Send + Sync + Unpin + use<> {
         // SAFETY: The C API returns a fresh, owned future containing an i64 size.
         unsafe {
-            FdbFuture::new(fdb_sys::fdb_transaction_get_approximate_size(
-                self.inner.as_ptr(),
-            ))
+            maybe_unsupported::<i64>(
+                fdb_sys::late::fdb_transaction_get_approximate_size()
+                    .map(|get_approximate_size| get_approximate_size(self.inner.as_ptr())),
+            )
         }
     }
 
     /// Gets a list of keys that can split the given range into (roughly) equally sized chunks based on chunk_size.
     /// Note: the returned split points contain the start key and end key of the given range.
-    #[cfg_api_versions(min = 700)]
+    ///
+    /// The underlying C function exists from FoundationDB 7.0. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
     pub fn get_range_split_points(
         &self,
         begin: &[u8],
@@ -1657,14 +1674,20 @@ impl Transaction {
     ) -> impl Future<Output = FdbResult<FdbKeys>> + Send + Sync + Unpin + use<> {
         // SAFETY: The C API returns a fresh, owned future containing a key array.
         unsafe {
-            FdbFuture::<FdbKeys>::new(fdb_sys::fdb_transaction_get_range_split_points(
-                self.inner.as_ptr(),
-                begin.as_ptr(),
-                fdb_len(begin.len(), "begin"),
-                end.as_ptr(),
-                fdb_len(end.len(), "end"),
-                chunk_size,
-            ))
+            maybe_unsupported::<FdbKeys>(
+                fdb_sys::late::fdb_transaction_get_range_split_points().map(
+                    |get_range_split_points| {
+                        get_range_split_points(
+                            self.inner.as_ptr(),
+                            begin.as_ptr(),
+                            fdb_len(begin.len(), "begin"),
+                            end.as_ptr(),
+                            fdb_len(end.len(), "end"),
+                            chunk_size,
+                        )
+                    },
+                ),
+            )
         }
     }
 
@@ -1732,7 +1755,6 @@ impl Transaction {
     /// The value of this key is sent to clients along with the read version from the proxy,
     /// so a client can read its value without communicating with a storage server.
     /// To retrieve the metadataVersion, you need to set `TransactionOption::ReadSystemKeys`
-    #[cfg_api_versions(min = 610)]
     pub async fn get_metadata_version(&self, snapshot: bool) -> FdbResult<Option<i64>> {
         match self.get(METADATA_VERSION_KEY, snapshot).await {
             Ok(Some(fdb_slice)) => {
@@ -1759,7 +1781,6 @@ impl Transaction {
         }
     }
 
-    #[cfg_api_versions(min = 610)]
     pub fn update_metadata_version(&self) {
         // The param is transformed by removing the final four bytes from ``param`` and reading
         // those as a little-Endian 32-bit integer to get a position ``pos``.
@@ -1812,8 +1833,9 @@ impl Transaction {
     /// [`TransactionOption::ReportConflictingKeys`](crate::options::TransactionOption::ReportConflictingKeys)
     /// was not set.
     ///
-    /// Requires API version 630 or later: the special keyspace does not exist on
-    /// older versions, where this read fails.
+    /// Requires API version 630 or later, so a `libfdb_c` 6.3 or newer: the special
+    /// keyspace is not served below, where this read fails with error 2004
+    /// (`key_outside_legal_range`) and leaves the transaction untouched.
     ///
     /// Only complete ranges are returned. A begin marker whose end marker never
     /// arrives is dropped, identically in debug and release builds.
@@ -1847,10 +1869,13 @@ impl Transaction {
     ///
     /// Only complete ranges are returned, see [`conflicting_keys`](Self::conflicting_keys).
     ///
+    /// Requires API version 630 or later, so a `libfdb_c` 6.3 or newer: the special
+    /// keyspace is not served below, where this read fails with error 2004
+    /// (`key_outside_legal_range`) and leaves the transaction untouched.
+    ///
     /// # Errors
     ///
     /// Returns an `FdbError` if the special keyspace read fails.
-    #[cfg_api_versions(min = 630)]
     #[cfg_attr(feature = "trace", tracing::instrument(level = "debug", skip(self)))]
     pub async fn read_conflict_ranges(&self) -> FdbResult<Vec<ConflictRange>> {
         self.read_conflict_range_keyspace(READ_CONFLICT_RANGE_PREFIX, READ_CONFLICT_RANGE_END)
@@ -1877,10 +1902,13 @@ impl Transaction {
     ///
     /// Only complete ranges are returned, see [`conflicting_keys`](Self::conflicting_keys).
     ///
+    /// Requires API version 630 or later, so a `libfdb_c` 6.3 or newer: the special
+    /// keyspace is not served below, where this read fails with error 2004
+    /// (`key_outside_legal_range`) and leaves the transaction untouched.
+    ///
     /// # Errors
     ///
     /// Returns an `FdbError` if the special keyspace read fails.
-    #[cfg_api_versions(min = 630)]
     #[cfg_attr(feature = "trace", tracing::instrument(level = "debug", skip(self)))]
     pub async fn write_conflict_ranges(&self) -> FdbResult<Vec<ConflictRange>> {
         self.read_conflict_range_keyspace(WRITE_CONFLICT_RANGE_PREFIX, WRITE_CONFLICT_RANGE_END)
@@ -1899,6 +1927,16 @@ impl Transaction {
         prefix: &[u8],
         end: &[u8],
     ) -> FdbResult<Vec<ConflictRange>> {
+        // The `\xff\xff` special keyspace is only served from API version 630.
+        // Below, the client library answers 2004 before a commit, but once a
+        // commit was attempted it answers 2017 (`used_during_commit`) and puts
+        // the transaction in that error state, which breaks the `on_error`
+        // that follows. So the read is refused here, without touching the
+        // transaction.
+        if crate::api::get_selected_api_version().is_some_and(|version| version < 630) {
+            return Err(FdbError::from_code(KEY_OUTSIDE_LEGAL_RANGE));
+        }
+
         let mut parser = ConflictRangeParser::new(prefix);
         let mut next = Some(RangeOption::from((prefix, end)));
         let mut iteration = 1;

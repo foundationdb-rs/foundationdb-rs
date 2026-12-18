@@ -13,6 +13,10 @@
 //! - [API versioning](https://apple.github.io/foundationdb/api-c.html#api-versioning)
 //! - [Network](https://apple.github.io/foundationdb/api-c.html#network)
 //!
+//! How the API version, the installed `libfdb_c` and the version of the cluster
+//! relate, and how to set them up, is explained in the
+//! [guide at the end of this page](#guide-api-version-and-libfdb_c-version).
+//!
 //! The network lifecycle is tracked by a process-global state machine
 //! (`Uninitialized -> ApiVersionSelected -> Running -> Stopped`). Booting is safe
 //! and idempotent, the network is started lazily by [`crate::Database`]
@@ -31,6 +35,8 @@
 //! [`crate::Database`] handles, then call [`stop_network`] yourself.
 //!
 //! </div>
+//!
+#![doc = include_str!("../docs/api-version.md")]
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -46,9 +52,31 @@ pub fn get_max_api_version() -> i32 {
     unsafe { fdb_sys::fdb_get_max_api_version() }
 }
 
+/// Returns the newest API version usable in this process: the one the
+/// bindings were built for (`foundationdb_sys::FDB_API_VERSION`), capped by the
+/// maximum the loaded `libfdb_c` supports.
+///
+/// This is the API version selected by default, and the upper bound of
+/// [`FdbApiBuilder::set_runtime_version`]. See the
+/// [API version and `libfdb_c` guide](crate::api#guide-api-version-and-libfdb_c-version).
+pub fn get_default_api_version() -> i32 {
+    (fdb_sys::FDB_API_VERSION as i32).min(get_max_api_version())
+}
+
+/// Returns the API version this crate selected for the process, or `None` when
+/// it did not select one yet (nothing was booted, no [`crate::Database`] was
+/// created) or when the application selected it by calling the C API itself.
+pub fn get_selected_api_version() -> Option<i32> {
+    match SELECTED_API_VERSION.load(Ordering::Acquire) {
+        0 => None,
+        version => Some(version),
+    }
+}
+
 // FDB C error codes used by the lifecycle state machine
 const ERR_API_VERSION_UNSET: i32 = 2200;
 const ERR_API_VERSION_ALREADY_SET: i32 = 2201;
+const ERR_API_VERSION_INVALID: i32 = 2202;
 const ERR_API_VERSION_NOT_SUPPORTED: i32 = 2203;
 const ERR_NETWORK_ALREADY_SETUP: i32 = 2009;
 const ERR_NETWORK_CANNOT_BE_RESTARTED: i32 = 2025;
@@ -79,6 +107,11 @@ static STOP_ON_EXIT: AtomicBool = AtomicBool::new(true);
 // network thread must never take a lock shared with the thread joining it.
 static NETWORK_RUN_ERROR: AtomicI32 = AtomicI32::new(0);
 
+/// The API version held by `NETWORK` (0 while none is selected), mirrored so
+/// that it can be read without the lock: readers include code running on the
+/// network thread, which must never wait on `NETWORK`.
+static SELECTED_API_VERSION: AtomicI32 = AtomicI32::new(0);
+
 fn lock_network() -> MutexGuard<'static, NetworkLifecycle> {
     // State is only mutated after the corresponding FFI call succeeded, so a
     // poisoned lock still guards a consistent state. The one exception is a
@@ -93,27 +126,37 @@ impl NetworkLifecycle {
     fn select_api_version(&mut self, version: i32) -> FdbResult<()> {
         match self {
             NetworkLifecycle::Uninitialized => {
+                // The header version is capped by what the loaded libfdb_c
+                // supports (as `fdb_select_api_version_capped` does in fdb_c.h),
+                // so the bindings also load next to a library older than
+                // their embedded header, as long as it provides every
+                // function they link against.
+                let header_version = get_default_api_version();
                 error::eval(unsafe {
-                    fdb_sys::fdb_select_api_version_impl(version, fdb_sys::FDB_API_VERSION as i32)
+                    fdb_sys::fdb_select_api_version_impl(version, header_version)
                 })
                 .inspect_err(|e| {
-                    // generally means the local libfdb doesn't support the requested version
-                    if e.code() == ERR_API_VERSION_NOT_SUPPORTED {
-                        let max_api_version = get_max_api_version();
-                        if max_api_version < fdb_sys::FDB_API_VERSION as i32 {
-                            eprintln!(
-                                "The version of FoundationDB binding requested '{}' is not supported",
-                                fdb_sys::FDB_API_VERSION
-                            );
-                            eprintln!(
-                                "by the installed FoundationDB C library. Maximum supported version by the local library is {max_api_version}"
-                            );
-                        }
+                    // the requested runtime version is newer than the bindings
+                    // or than the installed libfdb_c
+                    if matches!(
+                        e.code(),
+                        ERR_API_VERSION_NOT_SUPPORTED | ERR_API_VERSION_INVALID
+                    ) && version > header_version
+                    {
+                        eprintln!(
+                            "The requested FoundationDB API version '{version}' is not supported: the maximum is {header_version}"
+                        );
+                        eprintln!(
+                            "(bindings built for {}, installed FoundationDB C library supports up to {})",
+                            fdb_sys::FDB_API_VERSION,
+                            get_max_api_version()
+                        );
                     }
                 })?;
                 *self = NetworkLifecycle::ApiVersionSelected {
                     api_version: version,
                 };
+                SELECTED_API_VERSION.store(version, Ordering::Release);
                 Ok(())
             }
             NetworkLifecycle::ApiVersionSelected { api_version }
@@ -147,7 +190,7 @@ impl NetworkLifecycle {
 
     fn start_network(&mut self) -> FdbResult<()> {
         if matches!(self, NetworkLifecycle::Uninitialized) {
-            self.select_api_version(fdb_sys::FDB_API_VERSION as i32)?;
+            self.select_api_version(get_default_api_version())?;
         }
         match self {
             NetworkLifecycle::Uninitialized => unreachable!("the api version was just selected"),
@@ -414,6 +457,10 @@ pub(crate) fn ensure_network_started() -> FdbResult<()> {
 
 /// A Builder with which different versions of the Fdb C API can be initialized
 ///
+/// Which version to select, and how it relates to the installed `libfdb_c` and to
+/// the cluster, is explained in the
+/// [API version and `libfdb_c` guide](crate::api#guide-api-version-and-libfdb_c-version).
+///
 /// ```
 /// foundationdb::api::FdbApiBuilder::default().build().expect("fdb api initialized");
 /// ```
@@ -429,7 +476,11 @@ impl FdbApiBuilder {
 
     /// Set the version of run-time behavior the API is requested to provide.
     ///
-    /// Must be less than or equal to header_version, `foundationdb_sys::FDB_API_VERSION`, and should almost always be equal.
+    /// Must be less than or equal to [`get_default_api_version`], which is also the default:
+    /// the newest version supported by both these bindings and the loaded `libfdb_c`.
+    /// Because that default follows the installed library, an application that wants the
+    /// same behavior across `libfdb_c` upgrades should set its version explicitly.
+    /// See the [API version and `libfdb_c` guide](crate::api#guide-api-version-and-libfdb_c-version).
     /// Language bindings which themselves expose API versioning will usually pass the version requested by the application.
     pub fn set_runtime_version(mut self, version: i32) -> Self {
         self.runtime_version = version;
@@ -444,6 +495,8 @@ impl FdbApiBuilder {
     ///
     /// - error 2201 (`api_version_already_set`) if a different version was selected
     ///   before
+    /// - error 2202 (`api_version_invalid`) if the requested version is newer than
+    ///   [`get_default_api_version`]
     /// - error 2203 (`api_version_not_supported`) if the installed libfdb_c does
     ///   not support the requested version
     pub fn build(self) -> FdbResult<NetworkBuilder> {
@@ -455,7 +508,7 @@ impl FdbApiBuilder {
 impl Default for FdbApiBuilder {
     fn default() -> Self {
         FdbApiBuilder {
-            runtime_version: fdb_sys::FDB_API_VERSION as i32,
+            runtime_version: get_default_api_version(),
         }
     }
 }

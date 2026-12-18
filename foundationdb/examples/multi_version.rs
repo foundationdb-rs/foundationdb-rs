@@ -6,9 +6,12 @@ use foundationdb::{Database, FdbBindingError, options};
 
 /// This example demonstrate usage of multi_version compatibility client.
 ///
-/// While you still need to compile the crate with a specific FoundationDB library version,
-/// it allows you to connect to a cluster with a different API version. Be aware that using
-/// this feature might lead to divergent behaviors.
+/// The installed `libfdb_c` only talks to clusters of its own release line. The
+/// multi-version client lets it load other client libraries and reach clusters of
+/// their release lines. The API version selected for the process must be supported
+/// by every loaded library: select it with `FdbApiBuilder::set_runtime_version`
+/// (for instance 710 to reach a 7.1 cluster next to a 7.4 library). See the guide
+/// in the documentation of `foundationdb::api`.
 ///
 /// Ref: https://apple.github.io/foundationdb/api-general.html#multi-version-client-api
 const NETWORK_OPTION_EXTERNAL_CLIENT_DIRECTORY: &str =
@@ -39,9 +42,7 @@ async fn main() {
     // FoundationDB use afterwards fails with error 2025).
 
     // You can replace `None` with an `Option` with the path to your `fdb.cluster` file
-    let db = Database::new_compat(None)
-        .await
-        .expect("failed to get database");
+    let db = Database::new(None).expect("failed to get database");
     db.set_option(options::DatabaseOption::TransactionTimeout(5000))
         .expect("failed to set transaction timeout");
     db.set_option(options::DatabaseOption::TransactionRetryLimit(3))
