@@ -177,8 +177,9 @@ pub trait RunnerHooks {
     /// Called exactly once when the run ends, whatever its outcome, including
     /// when the run future is dropped before completion.
     ///
-    /// It can run from a destructor, possibly while a panic unwinds: it must
-    /// not panic itself, or the process aborts.
+    /// It can run from a destructor, possibly while a panic unwinds. A panic
+    /// raised by `on_complete` during that unwinding is caught and discarded,
+    /// so that it cannot abort the process; the original panic carries on.
     fn on_complete(&self) {}
 }
 
@@ -763,7 +764,15 @@ struct CompleteOnDrop<'a, H: RunnerHooks>(&'a H);
 
 impl<H: RunnerHooks> Drop for CompleteOnDrop<'_, H> {
     fn drop(&mut self) {
-        self.0.on_complete();
+        if std::thread::panicking() {
+            // A second panic escaping a destructor while the first one unwinds
+            // aborts the process: keep a faulty hook from turning a panic in
+            // the closure into an abort, and let the original panic propagate.
+            let hooks = self.0;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.on_complete()));
+        } else {
+            self.0.on_complete();
+        }
     }
 }
 

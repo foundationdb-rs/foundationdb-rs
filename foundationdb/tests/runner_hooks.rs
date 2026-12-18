@@ -522,6 +522,73 @@ async fn metrics_hooks_report_a_dropped_run() {
     assert_eq!(attempt.usage.call_get, 1, "{report:#?}");
 }
 
+/// Hooks whose `on_complete` panics, to check that it cannot turn a panic of
+/// the closure into an abort.
+struct PanickingOnComplete {
+    completed: Arc<AtomicU64>,
+}
+
+impl RunnerHooks for PanickingOnComplete {
+    fn on_complete(&self) {
+        self.completed.fetch_add(1, Ordering::SeqCst);
+        panic!("on_complete panics");
+    }
+}
+
+/// `on_complete` fires exactly once when the closure panics, and the panic
+/// still reaches the caller.
+#[tokio::test]
+async fn on_complete_fires_once_when_the_closure_panics() {
+    use futures_util::FutureExt;
+
+    let db = common::database().await.expect("failed to open database");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let hooks = RecordingHooks::new("h", &events);
+
+    let run = db.run_with_hooks(&hooks, |_trx, _| async move {
+        panic!("closure panics");
+        #[allow(unreachable_code)]
+        Ok::<_, HookTestError>(())
+    });
+    let payload = std::panic::AssertUnwindSafe(run)
+        .catch_unwind()
+        .await
+        .expect_err("the closure panic reaches the caller");
+
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"closure panics"));
+    assert_eq!(
+        events.lock().expect("events mutex").clone(),
+        vec!["h:attempt_start:0", "h:complete"],
+    );
+}
+
+/// A hook panicking in `on_complete` while the closure's panic unwinds is
+/// swallowed instead of aborting the process, and the closure's panic is the
+/// one the caller sees.
+#[tokio::test]
+async fn panicking_on_complete_during_unwind_does_not_abort() {
+    use futures_util::FutureExt;
+
+    let db = common::database().await.expect("failed to open database");
+    let completed = Arc::new(AtomicU64::new(0));
+    let hooks = PanickingOnComplete {
+        completed: completed.clone(),
+    };
+
+    let run = db.run_with_hooks(&hooks, |_trx, _| async move {
+        panic!("closure panics");
+        #[allow(unreachable_code)]
+        Ok::<_, HookTestError>(())
+    });
+    let payload = std::panic::AssertUnwindSafe(run)
+        .catch_unwind()
+        .await
+        .expect_err("the closure panic reaches the caller");
+
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"closure panics"));
+    assert_eq!(completed.load(Ordering::SeqCst), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Retry policies
 // ---------------------------------------------------------------------------
