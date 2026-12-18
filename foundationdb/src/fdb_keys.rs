@@ -15,6 +15,7 @@ use crate::{FdbError, FdbResult};
 use foundationdb_sys as fdb_sys;
 use std::fmt;
 use std::ops::Deref;
+use std::sync::Arc;
 
 /// An slice of keys owned by a FoundationDB future
 pub struct FdbKeys {
@@ -68,13 +69,17 @@ impl<'a> IntoIterator for &'a FdbKeys {
     }
 }
 
-/// An iterator of keyvalues owned by a foundationDB future
+/// An iterator of keys owned by a FoundationDB future
 pub struct FdbKeysIter {
-    f: std::rc::Rc<FdbFutureHandle>,
+    f: Arc<FdbFutureHandle>,
     keys: *const FdbKey,
     len: i32,
     pos: i32,
 }
+
+// Safe because the keys point to memory owned by the future, which is immutable once the
+// future is ready, and `FdbFutureHandle` is `Send + Sync`.
+unsafe impl Send for FdbKeysIter {}
 
 impl Iterator for FdbKeysIter {
     type Item = FdbRowKey;
@@ -115,7 +120,7 @@ impl IntoIterator for FdbKeys {
 
     fn into_iter(self) -> Self::IntoIter {
         FdbKeysIter {
-            f: std::rc::Rc::new(self._f),
+            f: Arc::new(self._f),
             keys: self.keys,
             len: self.len,
             pos: 0,
@@ -127,9 +132,12 @@ impl IntoIterator for FdbKeys {
 /// Until dropped, this might prevent multiple key/values from beeing freed.
 /// (i.e. the future that own the data is dropped once all data it provided is dropped)
 pub struct FdbRowKey {
-    _f: std::rc::Rc<FdbFutureHandle>,
+    _f: Arc<FdbFutureHandle>,
     row_key: *const FdbKey,
 }
+
+// Safe for the same reason as `FdbKeysIter`.
+unsafe impl Send for FdbRowKey {}
 
 impl Deref for FdbRowKey {
     type Target = FdbKey;
@@ -179,5 +187,32 @@ impl Eq for FdbKey {}
 impl fmt::Debug for FdbKey {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "({:?})", crate::tuple::Bytes::from(self.key()),)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send<T: Send>() {}
+
+    #[test]
+    fn keys_types_are_send() {
+        assert_send::<FdbKeys>();
+        assert_send::<FdbKeysIter>();
+        assert_send::<FdbRowKey>();
+    }
+
+    // Holding the owning iterator across an `.await` must keep the future `Send`, so that it
+    // can be given to a multi-threaded executor.
+    #[allow(dead_code)]
+    fn iterating_keys_across_await_is_send(keys: FdbKeys) {
+        async fn consume(keys: FdbKeys) {
+            for key in keys {
+                std::future::ready(key.key().len()).await;
+            }
+        }
+        fn require_send<F: std::future::Future + Send>(_: F) {}
+        require_send(consume(keys));
     }
 }
