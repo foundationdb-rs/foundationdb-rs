@@ -12,6 +12,8 @@ extern crate static_assertions;
 pub mod api;
 #[deny(missing_docs)]
 pub mod budget;
+#[deny(missing_docs)]
+pub mod cursor;
 mod database;
 pub mod directory;
 #[deny(missing_docs)]

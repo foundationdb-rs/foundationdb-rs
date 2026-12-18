@@ -771,7 +771,7 @@ impl Transaction {
     /// # Errors
     ///
     /// Returns the first [`BudgetExceeded`] limit found, checked in order:
-    /// time, bytes read, bytes written.
+    /// time, bytes read, bytes written, key-values fetched.
     #[cfg_attr(feature = "trace", tracing::instrument(level = "debug", skip(self)))]
     pub fn check_client_budget(&self) -> Result<(), BudgetExceeded> {
         let budget = self
@@ -780,6 +780,25 @@ impl Transaction {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         budget.check(&self.usage())
+    }
+
+    /// [`check_client_budget`](Self::check_client_budget) without cloning the
+    /// budget, for the per-item checks of the cursors.
+    pub(crate) fn check_client_budget_ref(&self) -> Result<(), BudgetExceeded> {
+        let usage = self.usage();
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .check(&usage)
+    }
+
+    /// The read limits of the budget for the current attempt, with their usage.
+    pub(crate) fn client_read_allowance(&self) -> crate::budget::ReadAllowance {
+        let usage = self.usage();
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .read_allowance(&usage)
     }
 
     /// Called to set an option on an FDBTransaction.
