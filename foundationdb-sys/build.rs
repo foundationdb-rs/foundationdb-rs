@@ -24,13 +24,19 @@ const LATE_FUNCTIONS: &[&str] = &[
     "fdb_transaction_get_estimated_range_size_bytes",
     // FoundationDB 7.0
     "fdb_database_get_main_thread_busyness",
+    "fdb_database_get_server_protocol",
     "fdb_future_get_key_array",
+    "fdb_future_get_uint64",
     "fdb_transaction_get_range_split_points",
     // FoundationDB 7.1
     "fdb_future_get_mappedkeyvalue_array",
     "fdb_transaction_get_mapped_range",
     // FoundationDB 7.3
+    "fdb_create_database_from_connection_string",
     "fdb_database_get_client_status",
+    "fdb_future_get_double",
+    "fdb_transaction_get_tag_throttled_duration",
+    "fdb_transaction_get_total_cost",
 ];
 
 fn main() {
