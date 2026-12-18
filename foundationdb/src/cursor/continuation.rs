@@ -17,7 +17,7 @@
 
 use std::fmt;
 
-use foundationdb_tuple::Bytes;
+use foundationdb_tuple::{Bytes, Element};
 
 use crate::FdbBindingError;
 
@@ -192,59 +192,60 @@ impl<C: ContinuationCodec + ?Sized> ContinuationCodec for &C {
     }
 }
 
-/// The codec of [`Continuation::to_bytes`]: a format version byte, then a tag
-/// per node. A key position is stored as is, so the token of a key-value
-/// cursor is its key suffix plus two bytes. Nested continuations are a tuple
-/// (of the `foundationdb-tuple` layer) of the encoded children.
+/// The codec of [`Continuation::to_bytes`]: the continuation packed with the
+/// tuple layer.
+///
+/// A token is the tuple `(version, node)`, where a node is itself a tuple:
+/// `(0,)` for [`Start`](Continuation::Start), `(1, position)` for
+/// [`At`](Continuation::At) (the position as a byte string), `(2,)` for
+/// [`End`](Continuation::End), and `(3, (child, ...))` for
+/// [`Nested`](Continuation::Nested). Any tuple decoder can read a token, and
+/// the version leaves room for another layout later.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DefaultCodec;
 
 impl DefaultCodec {
-    /// Version byte leading every token.
-    const FORMAT_VERSION: u8 = 1;
-    const TAG_START: u8 = 0;
-    const TAG_AT: u8 = 1;
-    const TAG_END: u8 = 2;
-    const TAG_NESTED: u8 = 3;
+    /// The version, first element of every token.
+    const FORMAT_VERSION: i64 = 1;
+    const TAG_START: i64 = 0;
+    const TAG_AT: i64 = 1;
+    const TAG_END: i64 = 2;
+    const TAG_NESTED: i64 = 3;
 
-    fn encode_node(continuation: &Continuation, out: &mut Vec<u8>) {
-        match continuation {
-            Continuation::Start => out.push(Self::TAG_START),
-            Continuation::End => out.push(Self::TAG_END),
-            Continuation::At(position) => {
-                out.push(Self::TAG_AT);
-                out.extend_from_slice(position);
-            }
-            Continuation::Nested(children) => {
-                out.push(Self::TAG_NESTED);
-                let parts: Vec<Bytes<'static>> = children
-                    .iter()
-                    .map(|child| {
-                        let mut node = Vec::new();
-                        Self::encode_node(child, &mut node);
-                        Bytes::from(node)
-                    })
-                    .collect();
-                out.extend(foundationdb_tuple::pack(&parts));
-            }
-        }
+    fn to_element(continuation: &Continuation) -> Element<'_> {
+        let fields = match continuation {
+            Continuation::Start => vec![Element::Int(Self::TAG_START)],
+            Continuation::End => vec![Element::Int(Self::TAG_END)],
+            Continuation::At(position) => vec![
+                Element::Int(Self::TAG_AT),
+                Element::Bytes(Bytes::from(position.as_slice())),
+            ],
+            Continuation::Nested(children) => vec![
+                Element::Int(Self::TAG_NESTED),
+                Element::Tuple(children.iter().map(Self::to_element).collect()),
+            ],
+        };
+        Element::Tuple(fields)
     }
 
-    fn decode_node(node: &[u8]) -> Result<Continuation, ContinuationError> {
-        match node {
-            [Self::TAG_START] => Ok(Continuation::Start),
-            [Self::TAG_END] => Ok(Continuation::End),
-            [Self::TAG_AT, position @ ..] => Ok(Continuation::At(position.to_vec())),
-            [Self::TAG_NESTED, packed @ ..] => {
-                let parts: Vec<Bytes> = foundationdb_tuple::unpack(packed)
-                    .map_err(|e| ContinuationError::new(format!("malformed nesting: {e}")))?;
-                parts
-                    .iter()
-                    .map(|part| Self::decode_node(part))
-                    .collect::<Result<_, _>>()
-                    .map(Continuation::Nested)
-            }
-            _ => Err(ContinuationError::new("malformed continuation")),
+    fn from_element(element: &Element) -> Result<Continuation, ContinuationError> {
+        let malformed = || ContinuationError::new("malformed continuation");
+        let fields = element.as_tuple().ok_or_else(malformed)?;
+        let (tag, payload) = fields.split_first().ok_or_else(malformed)?;
+        match (tag.as_i64(), payload) {
+            (Some(Self::TAG_START), []) => Ok(Continuation::Start),
+            (Some(Self::TAG_END), []) => Ok(Continuation::End),
+            (Some(Self::TAG_AT), [position]) => Ok(Continuation::At(
+                position.as_bytes().ok_or_else(malformed)?.to_vec(),
+            )),
+            (Some(Self::TAG_NESTED), [children]) => children
+                .as_tuple()
+                .ok_or_else(malformed)?
+                .iter()
+                .map(Self::from_element)
+                .collect::<Result<_, _>>()
+                .map(Continuation::Nested),
+            _ => Err(malformed()),
         }
     }
 }
@@ -253,19 +254,18 @@ impl ContinuationCodec for DefaultCodec {
     type Error = ContinuationError;
 
     fn encode(&self, continuation: &Continuation) -> Vec<u8> {
-        let mut out = vec![Self::FORMAT_VERSION];
-        Self::encode_node(continuation, &mut out);
-        out
+        foundationdb_tuple::pack(&(Self::FORMAT_VERSION, Self::to_element(continuation)))
     }
 
     fn decode(&self, token: &[u8]) -> Result<Continuation, ContinuationError> {
-        match token {
-            [Self::FORMAT_VERSION, node @ ..] => Self::decode_node(node),
-            [version, ..] => Err(ContinuationError::new(format!(
+        let (version, node): (i64, Element) = foundationdb_tuple::unpack(token)
+            .map_err(|e| ContinuationError::new(format!("malformed continuation: {e}")))?;
+        if version != Self::FORMAT_VERSION {
+            return Err(ContinuationError::new(format!(
                 "unsupported continuation format version {version}"
-            ))),
-            [] => Err(ContinuationError::new("empty continuation")),
+            )));
         }
+        Self::from_element(&node)
     }
 }
 
@@ -326,17 +326,25 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_token_is_its_position_plus_two_bytes() {
-        assert_eq!(Continuation::At(b"abc".to_vec()).to_bytes(), b"\x01\x01abc");
+    fn tokens_are_tuples() {
+        let token = Continuation::At(b"abc".to_vec()).to_bytes();
+        let (version, (tag, position)): (i64, (i64, Vec<u8>)) =
+            foundationdb_tuple::unpack(&token).unwrap();
+        assert_eq!((version, tag, position), (1, 1, b"abc".to_vec()));
+        assert_eq!(
+            token,
+            foundationdb_tuple::pack(&(1i64, (1i64, Bytes::from(&b"abc"[..]))))
+        );
     }
 
     #[test]
     fn rejects_garbage() {
         assert!(Continuation::from_bytes(&[]).is_err());
-        assert!(Continuation::from_bytes(&[1]).is_err());
-        assert!(Continuation::from_bytes(&[1, 9]).is_err());
-        assert!(Continuation::from_bytes(&[42, 0]).is_err());
-        assert!(Continuation::from_bytes(&[1, 3, 0x05]).is_err());
+        assert!(Continuation::from_bytes(b"garbage").is_err());
+        assert!(Continuation::from_bytes(&foundationdb_tuple::pack(&(1i64,))).is_err());
+        assert!(Continuation::from_bytes(&foundationdb_tuple::pack(&(2i64, (0i64,)))).is_err());
+        assert!(Continuation::from_bytes(&foundationdb_tuple::pack(&(1i64, (9i64,)))).is_err());
+        assert!(Continuation::from_bytes(&foundationdb_tuple::pack(&(1i64, (1i64,)))).is_err());
     }
 
     #[test]
