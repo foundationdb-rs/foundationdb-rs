@@ -1,7 +1,7 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `/home/runner/work/foundationdb-rs/foundationdb-rs/target/debug/build/foundationdb-fd8ea78a71e06350/out/options.rs`."><title>options.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2" crossorigin href="../../../../../../../../../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../../../../../../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../../../../../../../../../static.files/rustdoc-84e720fa.css"><meta name="rustdoc-vars" data-root-path="../../../../../../../../../../../../" data-static-root-path="../../../../../../../../../../../../static.files/" data-current-crate="foundationdb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.89.0 (29483883e 2025-08-04)" data-channel="1.89.0" data-search-js="search-92309212.js" data-settings-js="settings-5514c975.js" ><script src="../../../../../../../../../../../../static.files/storage-4e99c027.js"></script><script defer src="../../../../../../../../../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../../../../../../../../../src-files.js"></script><script defer src="../../../../../../../../../../../../static.files/main-fd3af306.js"></script><noscript><link rel="stylesheet" href="../../../../../../../../../../../../static.files/noscript-32bb7600.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../../../../../../../../../static.files/favicon-32x32-6580c154.png"><link rel="icon" type="image/svg+xml" href="../../../../../../../../../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><rustdoc-search></rustdoc-search><section id="main-content" class="content"><div class="main-heading"><h1><div class="sub-heading">foundationdb/home/runner/work/foundationdb-rs/foundationdb-rs/target/debug/build/foundationdb-fd8ea78a71e06350/out/</div>options.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="kw">use </span>std::convert::TryFrom;
 <a href=#2 id=2 data-nosnippet>2</a><span class="kw">use crate</span>::{FdbError, FdbResult};
 <a href=#3 id=3 data-nosnippet>3</a><span class="kw">use </span>foundationdb_sys <span class="kw">as </span>fdb_sys;
-<a href=#4 id=4 data-nosnippet>4</a><span class="attr">#[derive(Clone, Debug)]
+<a href=#4 id=4 data-nosnippet>4</a><span class="attr">#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 <a href=#5 id=5 data-nosnippet>5</a>#[non_exhaustive]
 <a href=#6 id=6 data-nosnippet>6</a></span><span class="kw">pub enum </span>NetworkOption {
 <a href=#7 id=7 data-nosnippet>7</a>    <span class="doccomment">/// IP:PORT
@@ -353,7 +353,7 @@
 <a href=#353 id=353 data-nosnippet>353</a>        <span class="kw">if </span>err != <span class="number">0 </span>{ <span class="prelude-val">Err</span>(FdbError::from_code(err)) } <span class="kw">else </span>{ <span class="prelude-val">Ok</span>(()) }
 <a href=#354 id=354 data-nosnippet>354</a>    }
 <a href=#355 id=355 data-nosnippet>355</a>}
-<a href=#356 id=356 data-nosnippet>356</a><span class="attr">#[derive(Clone, Debug)]
+<a href=#356 id=356 data-nosnippet>356</a><span class="attr">#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 <a href=#357 id=357 data-nosnippet>357</a>#[non_exhaustive]
 <a href=#358 id=358 data-nosnippet>358</a></span><span class="kw">pub enum </span>DatabaseOption {
 <a href=#359 id=359 data-nosnippet>359</a>    <span class="doccomment">/// Max location cache entries
@@ -495,7 +495,7 @@
 <a href=#495 id=495 data-nosnippet>495</a>        <span class="kw">if </span>err != <span class="number">0 </span>{ <span class="prelude-val">Err</span>(FdbError::from_code(err)) } <span class="kw">else </span>{ <span class="prelude-val">Ok</span>(()) }
 <a href=#496 id=496 data-nosnippet>496</a>    }
 <a href=#497 id=497 data-nosnippet>497</a>}
-<a href=#498 id=498 data-nosnippet>498</a><span class="attr">#[derive(Clone)]
+<a href=#498 id=498 data-nosnippet>498</a><span class="attr">#[derive(Clone, PartialEq, Eq, Hash)]
 <a href=#499 id=499 data-nosnippet>499</a>#[non_exhaustive]
 <a href=#500 id=500 data-nosnippet>500</a></span><span class="kw">pub enum </span>TransactionOption {
 <a href=#501 id=501 data-nosnippet>501</a>    <span class="doccomment">/// The transaction, if not self-conflicting, may be committed a second time after commit succeeds, in the event of a fault
@@ -833,7 +833,7 @@
 <a href=#833 id=833 data-nosnippet>833</a>        }
 <a href=#834 id=834 data-nosnippet>834</a>    }
 <a href=#835 id=835 data-nosnippet>835</a>}
-<a href=#836 id=836 data-nosnippet>836</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#836 id=836 data-nosnippet>836</a><span class="attr">#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 <a href=#837 id=837 data-nosnippet>837</a>#[non_exhaustive]
 <a href=#838 id=838 data-nosnippet>838</a></span><span class="kw">pub enum </span>StreamingMode {
 <a href=#839 id=839 data-nosnippet>839</a>    <span class="doccomment">/// Client intends to consume the entire range and would like it all transferred as early as possible.
@@ -864,7 +864,7 @@
 <a href=#864 id=864 data-nosnippet>864</a>        }
 <a href=#865 id=865 data-nosnippet>865</a>    }
 <a href=#866 id=866 data-nosnippet>866</a>}
-<a href=#867 id=867 data-nosnippet>867</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#867 id=867 data-nosnippet>867</a><span class="attr">#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 <a href=#868 id=868 data-nosnippet>868</a>#[non_exhaustive]
 <a href=#869 id=869 data-nosnippet>869</a></span><span class="kw">pub enum </span>MutationType {
 <a href=#870 id=870 data-nosnippet>870</a>    <span class="doccomment">/// addend
@@ -949,7 +949,7 @@
 <a href=#949 id=949 data-nosnippet>949</a>        }
 <a href=#950 id=950 data-nosnippet>950</a>    }
 <a href=#951 id=951 data-nosnippet>951</a>}
-<a href=#952 id=952 data-nosnippet>952</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#952 id=952 data-nosnippet>952</a><span class="attr">#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 <a href=#953 id=953 data-nosnippet>953</a>#[non_exhaustive]
 <a href=#954 id=954 data-nosnippet>954</a></span><span class="kw">pub enum </span>ConflictRangeType {
 <a href=#955 id=955 data-nosnippet>955</a>    <span class="doccomment">/// Used to add a read conflict range
@@ -965,7 +965,7 @@
 <a href=#965 id=965 data-nosnippet>965</a>        }
 <a href=#966 id=966 data-nosnippet>966</a>    }
 <a href=#967 id=967 data-nosnippet>967</a>}
-<a href=#968 id=968 data-nosnippet>968</a><span class="attr">#[derive(Clone, Copy, Debug)]
+<a href=#968 id=968 data-nosnippet>968</a><span class="attr">#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 <a href=#969 id=969 data-nosnippet>969</a>#[non_exhaustive]
 <a href=#970 id=970 data-nosnippet>970</a></span><span class="kw">pub enum </span>ErrorPredicate {
 <a href=#971 id=971 data-nosnippet>971</a>    <span class="doccomment">/// Returns ``true`` if the error indicates the operations in the transactions should be retried because of transient error.
