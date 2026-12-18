@@ -462,6 +462,133 @@ async fn on_complete_fires_once_when_retries_are_exhausted() {
     assert!(!events.contains(&"h:attempt_start:2".to_string()));
 }
 
+/// Starts a run whose closure reads a key, tells the test it is in flight, then
+/// never finishes. The test drops the run future once signalled, which is
+/// what a caller-side timeout or a `select!` does.
+async fn run_then_drop_mid_flight<H: RunnerHooks>(db: &Database, hooks: &H, key: &'static [u8]) {
+    let (in_flight_tx, in_flight_rx) = tokio::sync::oneshot::channel::<()>();
+    let in_flight_tx = Mutex::new(Some(in_flight_tx));
+    let in_flight_tx = &in_flight_tx;
+
+    let run = db.run_with_hooks(hooks, |trx, _| async move {
+        let _ = trx.get(key, false).await?;
+        if let Some(tx) = in_flight_tx.lock().expect("sender mutex").take() {
+            let _ = tx.send(());
+        }
+        std::future::pending::<()>().await;
+        Ok::<_, HookTestError>(())
+    });
+
+    tokio::select! {
+        result = run => panic!("the run never finishes, got {result:?}"),
+        signal = in_flight_rx => signal.expect("the closure signals before pending"),
+    }
+}
+
+/// `on_complete` fires exactly once when the run future is dropped mid-flight
+/// (timeout, `select!`, aborted task), and not before the drop.
+#[tokio::test]
+async fn on_complete_fires_once_when_the_run_is_dropped() {
+    let db = common::database().await.expect("failed to open database");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let hooks = RecordingHooks::new("h", &events);
+
+    run_then_drop_mid_flight(&db, &hooks, b"runner_hooks_dropped_run").await;
+
+    assert_eq!(
+        events.lock().expect("events mutex").clone(),
+        vec!["h:attempt_start:0", "h:complete"],
+    );
+}
+
+/// The report of a cancelled run is complete: its open attempt is closed as
+/// failed, with the work it did, and the total duration is set.
+#[tokio::test]
+async fn metrics_hooks_report_a_dropped_run() {
+    let db = common::database().await.expect("failed to open database");
+    let metrics = TransactionMetrics::new();
+    let hooks = MetricsHooks::new(&metrics);
+
+    run_then_drop_mid_flight(&db, &hooks, b"runner_hooks_metrics_dropped_run").await;
+
+    let report = metrics.get_metrics_data();
+    assert!(report.total_duration.is_some(), "{report:#?}");
+    assert_eq!(report.attempts.len(), 1, "{report:#?}");
+    let attempt = &report.attempts[0];
+    assert!(
+        matches!(attempt.outcome, AttemptOutcome::Failed),
+        "{report:#?}"
+    );
+    assert_eq!(attempt.usage.call_get, 1, "{report:#?}");
+}
+
+/// Hooks whose `on_complete` panics, to check that it cannot turn a panic of
+/// the closure into an abort.
+struct PanickingOnComplete {
+    completed: Arc<AtomicU64>,
+}
+
+impl RunnerHooks for PanickingOnComplete {
+    fn on_complete(&self) {
+        self.completed.fetch_add(1, Ordering::SeqCst);
+        panic!("on_complete panics");
+    }
+}
+
+/// `on_complete` fires exactly once when the closure panics, and the panic
+/// still reaches the caller.
+#[tokio::test]
+async fn on_complete_fires_once_when_the_closure_panics() {
+    use futures_util::FutureExt;
+
+    let db = common::database().await.expect("failed to open database");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let hooks = RecordingHooks::new("h", &events);
+
+    let run = db.run_with_hooks(&hooks, |_trx, _| async move {
+        panic!("closure panics");
+        #[allow(unreachable_code)]
+        Ok::<_, HookTestError>(())
+    });
+    let payload = std::panic::AssertUnwindSafe(run)
+        .catch_unwind()
+        .await
+        .expect_err("the closure panic reaches the caller");
+
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"closure panics"));
+    assert_eq!(
+        events.lock().expect("events mutex").clone(),
+        vec!["h:attempt_start:0", "h:complete"],
+    );
+}
+
+/// A hook panicking in `on_complete` while the closure's panic unwinds is
+/// swallowed instead of aborting the process, and the closure's panic is the
+/// one the caller sees.
+#[tokio::test]
+async fn panicking_on_complete_during_unwind_does_not_abort() {
+    use futures_util::FutureExt;
+
+    let db = common::database().await.expect("failed to open database");
+    let completed = Arc::new(AtomicU64::new(0));
+    let hooks = PanickingOnComplete {
+        completed: completed.clone(),
+    };
+
+    let run = db.run_with_hooks(&hooks, |_trx, _| async move {
+        panic!("closure panics");
+        #[allow(unreachable_code)]
+        Ok::<_, HookTestError>(())
+    });
+    let payload = std::panic::AssertUnwindSafe(run)
+        .catch_unwind()
+        .await
+        .expect_err("the closure panic reaches the caller");
+
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"closure panics"));
+    assert_eq!(completed.load(Ordering::SeqCst), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Retry policies
 // ---------------------------------------------------------------------------
