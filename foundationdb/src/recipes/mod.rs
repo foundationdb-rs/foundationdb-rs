@@ -11,6 +11,9 @@
 //!   multiple processes to coordinate and elect a single leader. This is useful
 //!   for implementing primary/secondary architectures, distributed task coordination,
 //!   and ensuring single-writer patterns in distributed systems.
+//! - **Ranked Register**: Paxos-style ballot fencing on a single register.
+//! - **Multimap**: Keys mapped to multisets of values, with a count for each
+//!   value, as in the official Multimaps design recipe.
 //!
 //! ## Usage
 //!
@@ -36,3 +39,7 @@ pub mod leader_election;
 /// Ranked register recipe for Paxos-style ballot fencing
 #[cfg(feature = "recipes-ranked-register")]
 pub mod ranked_register;
+
+/// Multimap recipe: keys mapped to multisets of values
+#[cfg(feature = "recipes-multimap")]
+pub mod multimap;

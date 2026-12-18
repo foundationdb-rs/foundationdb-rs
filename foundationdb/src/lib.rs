@@ -30,7 +30,11 @@ pub mod metrics;
 #[allow(clippy::all)]
 pub mod options;
 
-#[cfg(any(feature = "recipes", feature = "recipes-leader-election"))]
+#[cfg(any(
+    feature = "recipes-leader-election",
+    feature = "recipes-ranked-register",
+    feature = "recipes-multimap"
+))]
 pub mod recipes;
 
 // Re-export metrics types for convenience
