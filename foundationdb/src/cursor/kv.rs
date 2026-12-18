@@ -176,6 +176,11 @@ impl KeyValueCursorBuilder {
             }
         }
 
+        if let Continuation::Nested(_) = &self.continuation {
+            return Err(ContinuationError::new(
+                "expected a key position, found a nested continuation",
+            ));
+        }
         let exhausted = self.continuation.is_end() || self.begin >= self.end;
         Ok(KeyValueCursor {
             trx,
@@ -366,12 +371,7 @@ impl<'t> KeyValueCursor<'t> {
         if self.options.fail_on_limit {
             return Err(FdbBindingError::ClientBudgetExceeded(exceeded));
         }
-        let reason = match exceeded.kind {
-            BudgetKind::Time => NoNextReason::TimeLimitReached,
-            BudgetKind::KeysValuesFetched => NoNextReason::ScanLimitReached,
-            BudgetKind::BytesRead | BudgetKind::BytesWritten => NoNextReason::ByteLimitReached,
-        };
-        Ok(self.halt(reason))
+        Ok(self.halt(super::reason_of(exceeded.kind)))
     }
 
     async fn next_impl(&mut self) -> Result<CursorResult<FdbValue>, FdbBindingError> {

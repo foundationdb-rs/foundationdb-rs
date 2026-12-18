@@ -178,6 +178,15 @@ async fn continuation_hides_the_prefix_and_checks_the_range() -> Result<(), FdbB
             .is_err()
     );
 
+    // The continuation of a combinator is refused.
+    let nested = Continuation::Nested(vec![Continuation::Start]);
+    assert!(
+        KeyValueCursor::builder(&subspace)
+            .continuation(nested)
+            .build(&trx)
+            .is_err()
+    );
+
     // A cursor built from End is exhausted at once.
     let cursor = KeyValueCursor::builder(&subspace)
         .continuation(Continuation::End)
@@ -581,4 +590,159 @@ async fn scan_state_spans_transactions() -> Result<(), FdbBindingError> {
     assert!(resumed.is_exhausted());
 
     Ok(())
+}
+
+/// Tokens through a codec of the application: the binding check of the
+/// relational layer, which refuses the token of another query.
+#[tokio::test]
+async fn tokens_through_a_custom_codec() -> Result<(), FdbBindingError> {
+    struct QueryBound(u64);
+    impl ContinuationCodec for QueryBound {
+        type Error = ContinuationError;
+        fn encode(&self, continuation: &Continuation) -> Vec<u8> {
+            [
+                self.0.to_be_bytes().to_vec(),
+                DefaultCodec.encode(continuation),
+            ]
+            .concat()
+        }
+        fn decode(&self, token: &[u8]) -> Result<Continuation, ContinuationError> {
+            match token.split_at_checked(8) {
+                Some((id, rest)) if id == self.0.to_be_bytes() => DefaultCodec.decode(rest),
+                _ => Err(ContinuationError::new("token of another query")),
+            }
+        }
+    }
+
+    let db = common::database().await?;
+    let parents = fill(&db, "codec-a", 6).await?;
+    let others = fill(&db, "codec-b", 6).await?;
+    let ranges = [parents.clone(), others.clone()];
+    let codec = QueryBound(7);
+    let suffix = |kv: &FdbValue| kv.key()[kv.key().len() - 2..].to_vec();
+
+    let mut token = codec.encode(&Continuation::Start);
+    let mut count = 0;
+    loop {
+        let trx = db.create_trx()?;
+        let union = Union::new(
+            &codec.decode(&token)?,
+            2,
+            |i, c| {
+                Ok(KeyValueCursor::builder(&ranges[i])
+                    .continuation(c.clone())
+                    .build(&trx)?)
+            },
+            suffix,
+        )?
+        .limit_rows(2);
+        let (items, reason, continuation) = drain(union).await?;
+        count += items.len();
+        if reason.is_source_exhausted() {
+            break;
+        }
+        token = codec.encode(&continuation);
+        assert!(matches!(continuation, Continuation::Nested(_)));
+        assert!(QueryBound(8).decode(&token).is_err());
+    }
+    assert_eq!(count, 6, "the union deduplicates equal suffixes");
+
+    let scan = ScanState::resume_with(&parents, &codec.encode(&Continuation::End), &codec)?;
+    assert!(scan.is_exhausted());
+
+    cleanup(&db, &parents).await?;
+    cleanup(&db, &others).await
+}
+
+/// A skip scan: the distinct first elements of `(group, id)` keys, one small
+/// read per group, resumed one group per transaction.
+#[tokio::test]
+async fn chained_cursor_skip_scan() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = Subspace::all().subspace(&("test-cursor", "chained", common::random_str(8)));
+    db.run(|trx, _| {
+        let subspace = &subspace;
+        async move {
+            for (group, size) in [("a", 50), ("b", 1), ("d", 20), ("q", 3)] {
+                for id in 0..size {
+                    trx.set(&subspace.pack(&(group, id)), b"");
+                }
+            }
+            Ok::<_, FdbBindingError>(())
+        }
+    })
+    .await?;
+
+    async fn next_group(
+        trx: &Transaction,
+        subspace: &Subspace,
+        previous: Option<String>,
+    ) -> Result<Option<String>, FdbBindingError> {
+        let (begin, end) = subspace.range();
+        let begin = match previous {
+            // Right after every key of the previous group.
+            Some(group) => subspace.subspace(&(group,)).range().1,
+            None => begin,
+        };
+        let opt = RangeOption {
+            limit: Some(1),
+            ..RangeOption::from((begin, end))
+        };
+        let values = trx.get_range(&opt, 1, true).await?;
+        Ok(match values.first() {
+            Some(kv) => Some(
+                subspace
+                    .unpack::<(String, i64)>(kv.key())
+                    .map_err(FdbBindingError::PackError)?
+                    .0,
+            ),
+            None => None,
+        })
+    }
+
+    let mut token = Continuation::Start.to_bytes();
+    let mut groups = Vec::new();
+    let mut transactions = 0;
+    loop {
+        transactions += 1;
+        let trx = db.create_trx()?;
+        let (trx, subspace) = (&trx, &subspace);
+        let cursor = Chained::new(
+            trx,
+            &Continuation::from_bytes(&token)?,
+            |bytes| Ok(String::from_utf8(bytes.to_vec()).unwrap()),
+            |group: &String| group.as_bytes().to_vec(),
+            move |previous| next_group(trx, subspace, previous),
+        )?
+        .limit_rows(1);
+        let (items, reason, continuation) = drain(cursor).await?;
+        groups.extend(items);
+        if reason.is_source_exhausted() {
+            break;
+        }
+        token = continuation.to_bytes();
+    }
+    assert_eq!(groups, vec!["a", "b", "d", "q"]);
+    assert_eq!(transactions, 5);
+
+    // The budget stops a chain after its free first step.
+    let trx = db.create_trx()?;
+    trx.set_client_budget(ClientBudget {
+        max_keys_values_fetched: Some(1),
+        ..ClientBudget::default()
+    });
+    let (trx, subspace_ref) = (&trx, &subspace);
+    let cursor = Chained::new(
+        trx,
+        &Continuation::Start,
+        |bytes| Ok(String::from_utf8(bytes.to_vec()).unwrap()),
+        |group: &String| group.as_bytes().to_vec(),
+        move |previous| next_group(trx, subspace_ref, previous),
+    )?;
+    let (items, reason, continuation) = drain(cursor).await?;
+    assert_eq!(items, vec!["a", "b"]);
+    assert_eq!(reason, NoNextReason::ScanLimitReached);
+    assert_eq!(continuation, Continuation::At(b"b".to_vec()));
+
+    cleanup(&db, &subspace).await
 }

@@ -13,6 +13,12 @@
 //! served the way an API would: pages of a few rows, one transaction per page,
 //! and an opaque token to get the next page. A page can end in the middle of a
 //! record: the token holds the position in both indexes *and* in the record.
+//!
+//! The tokens go through a [`ContinuationCodec`] of the application, which
+//! binds them to the query: a token of another query is refused.
+//!
+//! Last, a [`Chained`] cursor lists the distinct cities of the `by_city` index
+//! with a skip scan, one city per transaction.
 
 use foundationdb::cursor::*;
 use foundationdb::tuple::{Subspace, pack, unpack};
@@ -26,6 +32,32 @@ struct Model {
 }
 
 const CITIES: [&str; 3] = ["Paris", "Lyon", "Nantes"];
+
+/// Page tokens of one query: the query id, then the default encoding.
+struct QueryBound {
+    query_id: u64,
+}
+
+impl ContinuationCodec for QueryBound {
+    type Error = ContinuationError;
+
+    fn encode(&self, continuation: &Continuation) -> Vec<u8> {
+        let mut token = self.query_id.to_be_bytes().to_vec();
+        token.extend(DefaultCodec.encode(continuation));
+        token
+    }
+
+    fn decode(&self, token: &[u8]) -> Result<Continuation, ContinuationError> {
+        match token.split_at_checked(8) {
+            Some((id, rest)) if id == self.query_id.to_be_bytes() => DefaultCodec.decode(rest),
+            _ => Err(ContinuationError::new(
+                "this token belongs to another query",
+            )),
+        }
+    }
+}
+
+const PARIS_THIRTIES: QueryBound = QueryBound { query_id: 1 };
 
 async fn setup(db: &Database, m: &Model) -> Result<(), FdbBindingError> {
     db.run(|trx, _| async move {
@@ -57,7 +89,7 @@ async fn page(
 ) -> Result<(Vec<(i64, String, String)>, Option<Vec<u8>>), FdbBindingError> {
     db.run(|trx, _| async move {
         let trx = &*trx;
-        let continuation = Continuation::from_bytes(token)?;
+        let continuation = PARIS_THIRTIES.decode(token)?;
         let indexes = [m.by_city.subspace(&("Paris",)), m.by_decade.subspace(&(3,))];
 
         let matches = |c: &Continuation| {
@@ -99,7 +131,7 @@ async fn page(
                 } => {
                     let next = match reason {
                         NoNextReason::SourceExhausted => None,
-                        _ => Some(continuation.to_bytes()),
+                        _ => Some(PARIS_THIRTIES.encode(&continuation)),
                     };
                     return Ok::<_, FdbBindingError>((out, next));
                 }
@@ -121,7 +153,7 @@ async fn run_example() -> Result<(), FdbBindingError> {
     setup(&db, &m).await?;
 
     println!("Users of Paris in their thirties, 4 fields per page:");
-    let mut token = Some(Continuation::Start.to_bytes());
+    let mut token = Some(PARIS_THIRTIES.encode(&Continuation::Start));
     let mut pages = 0;
     while let Some(current) = token {
         let (rows, next) = page(&db, &m, &current, 4).await?;
@@ -131,6 +163,71 @@ async fn run_example() -> Result<(), FdbBindingError> {
             current.len()
         );
         token = next;
+    }
+
+    let foreign = QueryBound { query_id: 2 }.encode(&Continuation::Start);
+    let refused = page(&db, &m, &foreign, 4).await;
+    println!("A token of another query: {}", refused.unwrap_err());
+
+    println!("Distinct cities, by skip scan, one per transaction:");
+    let mut token = Continuation::Start.to_bytes();
+    loop {
+        let (cities, next) = db
+            .run(|trx, _| {
+                let (token, by_city) = (&token, &m.by_city);
+                async move {
+                    let trx = &*trx;
+                    let mut cursor = Chained::new(
+                        trx,
+                        &Continuation::from_bytes(token)?,
+                        |bytes| Ok(String::from_utf8_lossy(bytes).into_owned()),
+                        |city: &String| city.as_bytes().to_vec(),
+                        // The first index entry after every entry of the
+                        // previous city: one read of one key per city.
+                        move |previous: Option<String>| async move {
+                            let begin = match previous {
+                                Some(city) => by_city.subspace(&(city,)).range().1,
+                                None => by_city.range().0,
+                            };
+                            let opt = RangeOption {
+                                limit: Some(1),
+                                ..RangeOption::from((begin, by_city.range().1))
+                            };
+                            let first = trx.get_range(&opt, 1, true).await?;
+                            match first.first() {
+                                Some(kv) => Ok(Some(
+                                    by_city
+                                        .unpack::<(String, i64)>(kv.key())
+                                        .map_err(FdbBindingError::PackError)?
+                                        .0,
+                                )),
+                                None => Ok(None),
+                            }
+                        },
+                    )?
+                    .limit_rows(1);
+                    let mut cities = Vec::new();
+                    loop {
+                        match cursor.next().await? {
+                            CursorResult::Next { value, .. } => cities.push(value),
+                            CursorResult::Stop {
+                                reason,
+                                continuation,
+                            } => {
+                                let next = (!reason.is_source_exhausted())
+                                    .then(|| continuation.to_bytes());
+                                return Ok::<_, FdbBindingError>((cities, next));
+                            }
+                        }
+                    }
+                }
+            })
+            .await?;
+        println!("  {cities:?}");
+        match next {
+            Some(next) => token = next,
+            None => break,
+        }
     }
 
     db.run(|trx, _| {

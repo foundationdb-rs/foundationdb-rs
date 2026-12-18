@@ -29,8 +29,12 @@
 //!    reached, or when the [`ClientBudget`](crate::ClientBudget) of the
 //!    transaction is spent (time, bytes, key-values fetched).
 //! 2. Combinators ([`CursorExt`], [`FlatMap`], [`Concat`], [`Union`],
-//!    [`Intersection`]): they thread the continuation of their children, so a
-//!    filtered, mapped or merged scan is still resumable.
+//!    [`Intersection`]) and [`Chained`] (skip scans): they thread the
+//!    continuation of their children, so a filtered, mapped or merged scan is
+//!    still resumable.
+//!
+//! A [`Continuation`] is a structured value; how it becomes a token is up to a
+//! [`ContinuationCodec`], [`DefaultCodec`] unless you bring your own.
 //! 3. [`ScanState`]: a scan that spans several transactions, with the loop in
 //!    your code. The state lives outside [`Database::run`](crate::Database::run),
 //!    the closure builds a cursor from it, returns a [`Page`], and the page is
@@ -51,6 +55,7 @@
 //! *free initial pass*: it always returns its first item before a budget can
 //! stop it, so that a multi-transaction scan always makes progress.
 
+mod chained;
 mod combinators;
 mod continuation;
 mod kv;
@@ -61,10 +66,11 @@ use std::future::Future;
 
 use futures::Stream;
 
-use crate::FdbBindingError;
+use crate::{BudgetKind, FdbBindingError};
 
+pub use chained::Chained;
 pub use combinators::{Concat, Filter, FlatMap, LimitRows, Map, MapWhile, Skip};
-pub use continuation::{Continuation, ContinuationError};
+pub use continuation::{Continuation, ContinuationCodec, ContinuationError, DefaultCodec};
 pub use kv::{CursorOptions, KeyValueCursor, KeyValueCursorBuilder};
 pub use ordered::{Intersection, Union};
 pub use scan::{Page, ScanError, ScanState};
@@ -116,6 +122,15 @@ impl NoNextReason {
             NoNextReason::ScanLimitReached => 3,
             NoNextReason::ByteLimitReached => 4,
         }
+    }
+}
+
+/// The out-of-band reason of an exceeded budget limit.
+pub(crate) fn reason_of(kind: BudgetKind) -> NoNextReason {
+    match kind {
+        BudgetKind::Time => NoNextReason::TimeLimitReached,
+        BudgetKind::KeysValuesFetched => NoNextReason::ScanLimitReached,
+        BudgetKind::BytesRead | BudgetKind::BytesWritten => NoNextReason::ByteLimitReached,
     }
 }
 

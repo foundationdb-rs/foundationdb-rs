@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use foundationdb_tuple::Subspace;
 
 use super::kv::{CursorOptions, KeyValueCursor};
-use super::{Continuation, ContinuationError, NoNextReason};
+use super::{Continuation, ContinuationCodec, ContinuationError, NoNextReason};
 use crate::{FdbBindingError, Transaction};
 
 /// Gives each [`ScanState`] an identity, so a page of one scan cannot advance
@@ -108,6 +108,15 @@ impl ScanState {
     /// [`Continuation::to_bytes`].
     pub fn resume(subspace: &Subspace, token: &[u8]) -> Result<Self, ContinuationError> {
         Ok(Self::new(subspace).with_continuation(Continuation::from_bytes(token)?))
+    }
+
+    /// A scan of `subspace` resuming from a token written by `codec`.
+    pub fn resume_with<C: ContinuationCodec>(
+        subspace: &Subspace,
+        token: &[u8],
+        codec: C,
+    ) -> Result<Self, C::Error> {
+        Ok(Self::new(subspace).with_continuation(codec.decode(token)?))
     }
 
     /// Resumes from `continuation`, which must come from a scan of the same
