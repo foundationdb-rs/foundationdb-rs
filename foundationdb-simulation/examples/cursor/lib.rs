@@ -90,6 +90,7 @@
 
 mod commons;
 mod support;
+mod trees;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -184,6 +185,8 @@ enum Op {
     BadTokens,
     CommonsMutate,
     CommonsScan,
+    TreeScan,
+    TreeMutate,
 }
 
 impl Op {
@@ -206,10 +209,13 @@ impl Op {
             // Only with the `commons` option, see `pick_op`.
             Op::CommonsMutate => (0, 20, "op_commons_mutate"),
             Op::CommonsScan => (0, 15, "op_commons_scan"),
+            // Random cursor trees against a reference evaluator, see `trees`.
+            Op::TreeScan => (0, 15, "op_tree_scan"),
+            Op::TreeMutate => (0, 6, "op_tree_mutate"),
         }
     }
 
-    const ALL: [Op; 15] = [
+    const ALL: [Op; 17] = [
         Op::Mutate,
         Op::PagedRead,
         Op::MultiTxnScan,
@@ -225,6 +231,8 @@ impl Op {
         Op::BadTokens,
         Op::CommonsMutate,
         Op::CommonsScan,
+        Op::TreeScan,
+        Op::TreeMutate,
     ];
 }
 
@@ -263,7 +271,13 @@ const FORCED_WITNESSES: [&str; 27] = [
 
 /// Counters that depend on the faults the simulator injects: reported, never
 /// required.
-const PROBABILISTIC_WITNESSES: [&str; 20] = [
+const PROBABILISTIC_WITNESSES: [&str; 26] = [
+    "tree_static_scans",
+    "tree_moving_scans",
+    "tree_item_resumes",
+    "tree_pages_moved_without_item",
+    "tree_deep_scans",
+    "tree_node_picky_filter",
     "combinator_scans_completed",
     "flat_map_scans_at_least_once",
     "mutation_current_row",
@@ -773,15 +787,6 @@ impl CursorWorkload {
                 StreamingMode::Serial,
                 StreamingMode::Exact,
             ]);
-            // FoundationDB refuses the exact mode without a row limit
-            // (exact_mode_without_limits): only a row limit or a key-value
-            // budget gives the cursor one to pass.
-            if matches!(plan.mode, StreamingMode::Exact)
-                && plan.row_limit == 0
-                && plan.max_kv.is_none()
-            {
-                plan.mode = StreamingMode::Iterator;
-            }
         }
         plan.snapshot = self.has(knob::SNAPSHOT) && self.chance(50);
         if self.has(knob::EARLY_STOP) && self.chance(25) {
@@ -2773,6 +2778,8 @@ impl CursorWorkload {
             Op::BadTokens => self.op_bad_tokens(db).await,
             Op::CommonsMutate => self.op_commons_mutate(db).await,
             Op::CommonsScan => self.op_commons_scan(db).await,
+            Op::TreeScan => self.op_tree_scan(db).await,
+            Op::TreeMutate => self.op_tree_mutate(db).await,
             Op::Pipeline
             | Op::Concat
             | Op::Union
@@ -2973,6 +2980,7 @@ impl RustWorkload for CursorWorkload {
             Err(error) => self.error("CursorSetupFailed", format!("{error:?}")),
         }
         self.commons_setup(&db).await;
+        self.trees_setup(&db).await;
         self.context.trace(
             Severity::Info,
             "CursorWorkloadSwarm",
