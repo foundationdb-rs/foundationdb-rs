@@ -92,6 +92,14 @@ pub struct ClientBudget {
     /// Maximum number of bytes written by an attempt, keys, values and mutation
     /// parameters summed.
     pub max_bytes_written: Option<u64>,
+    /// Maximum number of key-values returned by the reads of an attempt.
+    ///
+    /// This is the "scanned records" limit of a scan: every cursor of
+    /// [`crate::cursor`] on the transaction draws from it, and stops with
+    /// [`NoNextReason::ScanLimitReached`](crate::cursor::NoNextReason::ScanLimitReached)
+    /// once it is reached. A cursor always returns its first item, so a page
+    /// may go over it by that item.
+    pub max_keys_values_fetched: Option<u64>,
     /// Where [`time_limit`](Self::time_limit) reads time from, `None` meaning
     /// the [`WallClock`].
     ///
@@ -149,8 +157,38 @@ impl ClientBudget {
             }
         }
 
+        if let Some(limit) = self.max_keys_values_fetched {
+            let used = usage.keys_values_fetched();
+            if used > limit {
+                return Err(BudgetExceeded {
+                    kind: BudgetKind::KeysValuesFetched,
+                    used,
+                    limit,
+                });
+            }
+        }
+
         Ok(())
     }
+
+    /// The read limits for `usage`, as `(used, limit)` pairs: bytes read, then
+    /// key-values fetched, `None` meaning unlimited. Used by cursors to size
+    /// their batches and to stop before a read that has no allowance left.
+    pub(crate) fn read_allowance(&self, usage: &AttemptUsage) -> ReadAllowance {
+        ReadAllowance {
+            bytes_read: self.max_bytes_read.map(|limit| (usage.bytes_read(), limit)),
+            keys_values_fetched: self
+                .max_keys_values_fetched
+                .map(|limit| (usage.keys_values_fetched(), limit)),
+        }
+    }
+}
+
+/// See [`ClientBudget::read_allowance`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ReadAllowance {
+    pub(crate) bytes_read: Option<(u64, u64)>,
+    pub(crate) keys_values_fetched: Option<(u64, u64)>,
 }
 
 /// Which [`ClientBudget`] limit was exceeded.
@@ -162,6 +200,8 @@ pub enum BudgetKind {
     BytesRead,
     /// [`ClientBudget::max_bytes_written`], in bytes.
     BytesWritten,
+    /// [`ClientBudget::max_keys_values_fetched`], in key-values.
+    KeysValuesFetched,
 }
 
 impl fmt::Display for BudgetKind {
@@ -170,6 +210,7 @@ impl fmt::Display for BudgetKind {
             BudgetKind::Time => write!(f, "time"),
             BudgetKind::BytesRead => write!(f, "bytes read"),
             BudgetKind::BytesWritten => write!(f, "bytes written"),
+            BudgetKind::KeysValuesFetched => write!(f, "key-values fetched"),
         }
     }
 }
@@ -177,7 +218,7 @@ impl fmt::Display for BudgetKind {
 /// A [`ClientBudget`] limit was exceeded by the current transaction attempt.
 ///
 /// `used` and `limit` are expressed in milliseconds for [`BudgetKind::Time`],
-/// in bytes otherwise.
+/// in key-values for [`BudgetKind::KeysValuesFetched`], in bytes otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetExceeded {
     /// The limit that was exceeded.
@@ -194,6 +235,7 @@ impl fmt::Display for BudgetExceeded {
         let unit = match self.kind {
             BudgetKind::Time => "ms",
             BudgetKind::BytesRead | BudgetKind::BytesWritten => "bytes",
+            BudgetKind::KeysValuesFetched => "key-values",
         };
         write!(
             f,
@@ -289,6 +331,11 @@ impl AttemptUsage {
     /// Bytes written so far, keys, values and mutation parameters summed.
     pub fn bytes_written(&self) -> u64 {
         self.bytes_written.load(Ordering::Relaxed)
+    }
+
+    /// Key-values returned by resolved reads so far.
+    pub fn keys_values_fetched(&self) -> u64 {
+        self.keys_values_fetched.load(Ordering::Relaxed)
     }
 
     /// Takes a consistent-enough copy of every counter.
@@ -535,6 +582,31 @@ mod tests {
         assert_eq!(err.kind, BudgetKind::BytesWritten);
         assert_eq!(err.used, 5);
         assert_eq!(err.limit, 4);
+    }
+
+    #[test]
+    fn budget_reports_exceeded_keys_values_fetched() {
+        let budget = ClientBudget {
+            max_keys_values_fetched: Some(3),
+            ..ClientBudget::default()
+        };
+
+        let usage = AttemptUsage::new();
+        usage.record_get_range(100, 3);
+        assert!(budget.check(&usage).is_ok());
+        assert_eq!(
+            budget.read_allowance(&usage),
+            ReadAllowance {
+                bytes_read: None,
+                keys_values_fetched: Some((3, 3)),
+            }
+        );
+        usage.record_get(10, 1);
+
+        let err = budget.check(&usage).unwrap_err();
+        assert_eq!(err.kind, BudgetKind::KeysValuesFetched);
+        assert_eq!(err.used, 4);
+        assert!(err.to_string().contains("key-values"));
     }
 
     #[test]

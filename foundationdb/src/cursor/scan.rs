@@ -1,0 +1,283 @@
+// Copyright 2026 foundationdb-rs developers, https://github.com/foundationdb-rs/foundationdb-rs/graphs/contributors
+//
+// Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+// http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+// http://opensource.org/licenses/MIT>, at your option. This file may not be
+// copied, modified, or distributed except according to those terms.
+
+//! Scans across transactions, with the loop in user code.
+
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use foundationdb_tuple::Subspace;
+
+use super::kv::{CursorOptions, KeyValueCursor};
+use super::{Continuation, ContinuationCodec, ContinuationError, NoNextReason};
+use crate::{FdbBindingError, Transaction};
+
+/// Gives each [`ScanState`] an identity, so a page of one scan cannot advance
+/// another one.
+static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A scan of a key range that spans several transactions.
+///
+/// Declare it outside [`Database::run`](crate::Database::run). Inside the run,
+/// build a cursor from it with [`cursor`](Self::cursor): every attempt starts
+/// from the *committed* continuation, since the closure only borrows the state.
+/// Return [`KeyValueCursor::into_page`] from the closure, and once the run
+/// returned `Ok` (the commit succeeded), apply the page with
+/// [`advance`](Self::advance):
+///
+/// ```no_run
+/// # use foundationdb::*;
+/// # use foundationdb::cursor::*;
+/// # use foundationdb::tuple::Subspace;
+/// # async fn example(db: &Database) -> Result<(), FdbBindingError> {
+/// let subspace = Subspace::from("events");
+/// let budget = ClientBudget {
+///     max_keys_values_fetched: Some(1_000),
+///     ..ClientBudget::default()
+/// };
+/// let mut scan = ScanState::new(&subspace);
+/// while !scan.is_exhausted() {
+///     let page = db
+///         .run(|trx, _| {
+///             let (scan, budget) = (&scan, &budget); // shared borrows: the closure stays Fn
+///             async move {
+///                 trx.set_client_budget(budget.clone());
+///                 let mut cursor = scan.cursor(&trx)?;
+///                 while let Some(kv) = cursor.try_next().await? {
+///                     trx.clear(kv.key());
+///                 }
+///                 Ok::<_, FdbBindingError>(cursor.into_page())
+///             }
+///         })
+///         .await?;
+///     scan.advance(page)?;
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # What it guarantees
+///
+/// * Retries restart from the committed continuation: the state has no
+///   interior mutability, and only [`advance`](Self::advance) moves it.
+/// * [`advance`](Self::advance) rejects a page of another scan, and a page that
+///   does not start where the state is (a stale page applied twice, or a page
+///   computed before another one was applied).
+/// * A `commit_unknown_result` that the runner retries replays the page: the
+///   effects of the closure are at-least-once, unless it also writes
+///   [`KeyValueCursor::continuation`] in the same transaction and starts from
+///   that checkpoint instead.
+///
+/// Range and direction live here, so the pages of a scan cannot be applied to
+/// a scan over another range or in the other direction: a clone, and a state
+/// whose direction or continuation was set again, are new scans whose pages
+/// are foreign to the original. Snapshot, streaming mode and limits are per
+/// cursor ([`cursor_with`](Self::cursor_with)).
+///
+/// A token, [`continuation`](Self::continuation) encoded, holds neither the
+/// range nor the direction: [`resume`](Self::resume) needs the same subspace
+/// again, and [`reverse`](Self::reverse) again for a reverse scan.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ScanState {
+    id: u64,
+    begin: Vec<u8>,
+    end: Vec<u8>,
+    reverse: bool,
+    continuation: Continuation,
+}
+
+fn next_scan_id() -> u64 {
+    NEXT_SCAN_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Clone for ScanState {
+    /// Another scan from the same position: pages of one are foreign to the
+    /// other, so two forks of a scan cannot be mixed up.
+    fn clone(&self) -> Self {
+        Self {
+            id: next_scan_id(),
+            begin: self.begin.clone(),
+            end: self.end.clone(),
+            reverse: self.reverse,
+            continuation: self.continuation.clone(),
+        }
+    }
+}
+
+impl ScanState {
+    /// A scan of every key of `subspace`, from the start.
+    pub fn new(subspace: &Subspace) -> Self {
+        let (begin, end) = subspace.range();
+        Self::range(begin, end)
+    }
+
+    /// A scan of the keys `begin <= key < end`, from the start.
+    pub fn range(begin: impl Into<Vec<u8>>, end: impl Into<Vec<u8>>) -> Self {
+        Self {
+            id: next_scan_id(),
+            begin: begin.into(),
+            end: end.into(),
+            reverse: false,
+            continuation: Continuation::Start,
+        }
+    }
+
+    /// A scan of `subspace` resuming from a token persisted with
+    /// [`Continuation::to_bytes`].
+    pub fn resume(subspace: &Subspace, token: &[u8]) -> Result<Self, ContinuationError> {
+        Ok(Self::new(subspace).with_continuation(Continuation::from_bytes(token)?))
+    }
+
+    /// A scan of `subspace` resuming from a token written by `codec`.
+    pub fn resume_with<C: ContinuationCodec>(
+        subspace: &Subspace,
+        token: &[u8],
+        codec: C,
+    ) -> Result<Self, C::Error> {
+        Ok(Self::new(subspace).with_continuation(codec.decode(token)?))
+    }
+
+    /// Resumes from `continuation`, which must come from a scan of the same
+    /// range, in the same direction. Pages of the scan before are foreign to
+    /// the result.
+    pub fn with_continuation(mut self, continuation: Continuation) -> Self {
+        self.continuation = continuation;
+        self.id = next_scan_id();
+        self
+    }
+
+    /// Scans from the end of the range to its beginning. Set it before the
+    /// first page, or together with a continuation produced in reverse. Pages
+    /// of the scan before are foreign to the result.
+    pub fn reverse(mut self, reverse: bool) -> Self {
+        self.reverse = reverse;
+        self.id = next_scan_id();
+        self
+    }
+
+    /// Whether the scan is in reverse.
+    pub fn is_reverse(&self) -> bool {
+        self.reverse
+    }
+
+    /// The committed continuation: where the next page starts.
+    pub fn continuation(&self) -> &Continuation {
+        &self.continuation
+    }
+
+    /// `true` once a page reported the range exhausted.
+    pub fn is_exhausted(&self) -> bool {
+        self.continuation.is_end()
+    }
+
+    /// A cursor on `trx` starting from the committed continuation, with the
+    /// default [`CursorOptions`].
+    pub fn cursor<'t>(
+        &self,
+        trx: &'t Transaction,
+    ) -> Result<KeyValueCursor<'t>, ContinuationError> {
+        self.cursor_with(trx, CursorOptions::default())
+    }
+
+    /// A cursor on `trx` starting from the committed continuation.
+    pub fn cursor_with<'t>(
+        &self,
+        trx: &'t Transaction,
+        options: CursorOptions,
+    ) -> Result<KeyValueCursor<'t>, ContinuationError> {
+        KeyValueCursor::builder_range(self.begin.clone(), self.end.clone())
+            .reverse(self.reverse)
+            .continuation(self.continuation.clone())
+            .options(options)
+            .scan_id(self.id)
+            .build(trx)
+    }
+
+    /// Moves the scan forward by a page whose transaction committed.
+    ///
+    /// # Errors
+    ///
+    /// [`ScanError::ForeignPage`] for a page of another scan (or of a cursor
+    /// not built from a [`ScanState`]), [`ScanError::StalePage`] for a page that
+    /// does not start at the committed continuation. The state is unchanged.
+    pub fn advance(&mut self, page: Page) -> Result<(), ScanError> {
+        if page.scan_id != Some(self.id) {
+            return Err(ScanError::ForeignPage);
+        }
+        if page.start != self.continuation {
+            return Err(ScanError::StalePage);
+        }
+        self.continuation = page.end;
+        Ok(())
+    }
+}
+
+/// What one transaction of a scan did, see [`KeyValueCursor::into_page`].
+///
+/// It is applied to its [`ScanState`] with [`ScanState::advance`], only after
+/// the transaction committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "a page does nothing until it is applied with ScanState::advance"]
+pub struct Page {
+    pub(crate) scan_id: Option<u64>,
+    pub(crate) start: Continuation,
+    pub(crate) end: Continuation,
+    pub(crate) reason: Option<NoNextReason>,
+    pub(crate) items: usize,
+}
+
+impl Page {
+    /// Where the next page starts.
+    pub fn continuation(&self) -> &Continuation {
+        &self.end
+    }
+
+    /// Why the cursor stopped, `None` when the closure stopped reading before
+    /// the cursor did.
+    pub fn reason(&self) -> Option<NoNextReason> {
+        self.reason
+    }
+
+    /// How many items the cursor handed out.
+    pub fn items(&self) -> usize {
+        self.items
+    }
+
+    /// `true` when the page reached the end of the range.
+    pub fn is_exhausted(&self) -> bool {
+        self.end.is_end()
+    }
+}
+
+/// A [`Page`] could not be applied to a [`ScanState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanError {
+    /// The page comes from another scan.
+    ForeignPage,
+    /// The page does not start at the committed continuation of the scan.
+    StalePage,
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ScanError::ForeignPage => write!(f, "the page belongs to another scan"),
+            ScanError::StalePage => write!(
+                f,
+                "the page does not start at the committed continuation of the scan"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
+
+impl From<ScanError> for FdbBindingError {
+    fn from(e: ScanError) -> Self {
+        FdbBindingError::CustomError(Box::new(e))
+    }
+}
