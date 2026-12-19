@@ -21,6 +21,7 @@
 //! with a skip scan, one city per transaction.
 
 use foundationdb::cursor::*;
+use foundationdb::future::FdbValue;
 use foundationdb::tuple::{Subspace, pack, unpack};
 use foundationdb::*;
 
@@ -113,7 +114,13 @@ async fn page(
                 .continuation(c.clone())
                 .build(trx)?)
         };
-        let mut cursor = FlatMap::new(&continuation, matches, fields)?.limit_rows(rows);
+        let mut cursor = FlatMap::new(
+            &continuation,
+            matches,
+            |entry: &FdbValue| entry.key().to_vec(),
+            fields,
+        )?
+        .limit_rows(rows);
 
         let mut out = Vec::new();
         loop {

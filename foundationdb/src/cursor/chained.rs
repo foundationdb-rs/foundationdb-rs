@@ -105,10 +105,22 @@ where
         if let Some((reason, continuation)) = &self.stopped {
             return Ok(CursorResult::stop(*reason, continuation.clone()));
         }
-        if self.steps > 0
-            && let Err(exceeded) = self.trx.check_client_budget_ref()
-        {
-            return Ok(self.halt(reason_of(exceeded.kind)));
+        if self.steps > 0 {
+            if let Err(exceeded) = self.trx.check_client_budget_ref() {
+                return Ok(self.halt(reason_of(exceeded.kind)));
+            }
+            // Like a key-value cursor, stop once a limit is reached, not
+            // only once it is exceeded: the next step would exceed it.
+            let allowance = self.trx.client_read_allowance();
+            if allowance
+                .keys_values_fetched
+                .is_some_and(|(used, max)| used >= max)
+            {
+                return Ok(self.halt(NoNextReason::ScanLimitReached));
+            }
+            if allowance.bytes_read.is_some_and(|(used, max)| used >= max) {
+                return Ok(self.halt(NoNextReason::ByteLimitReached));
+            }
         }
         match (self.generator)(self.last.clone()).await? {
             Some(value) => {

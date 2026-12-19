@@ -7,7 +7,7 @@
 
 //! Combinators that thread continuations.
 
-use super::{Continuation, Cursor, CursorResult, NoNextReason};
+use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason};
 use crate::FdbBindingError;
 
 /// See [`CursorExt::map`](super::CursorExt::map).
@@ -159,19 +159,56 @@ where
     }
 }
 
-/// See [`CursorExt::skip`](super::CursorExt::skip).
+/// Skips the first items of a cursor.
+///
+/// What is left to skip is part of the continuation: a page that stops before
+/// the skip is done (on a budget or a row limit of the inner cursor) resumes
+/// skipping where it stopped. The continuation nests the position of the inner
+/// cursor and the count left to skip. The Record Layer drops the count when a
+/// skip is interrupted, which loses it.
 #[derive(Debug)]
 pub struct Skip<C> {
     inner: C,
-    remaining: usize,
+    remaining: u64,
 }
 
-impl<C> Skip<C> {
-    pub(crate) fn new(inner: C, count: usize) -> Self {
-        Self {
-            inner,
-            remaining: count,
+impl<C: Cursor> Skip<C> {
+    /// Builds the cursor resuming at `continuation`, skipping `count` items
+    /// on a new scan ([`Continuation::Start`]); `make` builds the inner
+    /// cursor from its own continuation.
+    pub fn new(
+        continuation: &Continuation,
+        count: u64,
+        make: impl FnOnce(&Continuation) -> Result<C, FdbBindingError>,
+    ) -> Result<Self, FdbBindingError> {
+        let (inner, remaining) = match continuation {
+            Continuation::Start => (Continuation::Start, count),
+            Continuation::End => (Continuation::End, 0),
+            nested => {
+                let [inner, remaining] = <[Continuation; 2]>::try_from(nested.unnest(2)?)
+                    .expect("unnest returns the expected count");
+                let remaining = remaining
+                    .position()
+                    .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+                    .map(u64::from_be_bytes)
+                    .ok_or_else(|| ContinuationError::new("malformed skip count"))?;
+                (inner, remaining)
+            }
+        };
+        Ok(Self {
+            inner: make(&inner)?,
+            remaining,
+        })
+    }
+
+    fn wrap(&self, inner: Continuation) -> Continuation {
+        if inner.is_end() {
+            return Continuation::End;
         }
+        Continuation::Nested(vec![
+            inner,
+            Continuation::At(self.remaining.to_be_bytes().to_vec()),
+        ])
     }
 }
 
@@ -183,12 +220,22 @@ where
 
     async fn next(&mut self) -> Result<CursorResult<C::Item>, FdbBindingError> {
         loop {
-            let result = self.inner.next().await?;
-            if self.remaining > 0 && matches!(result, CursorResult::Next { .. }) {
-                self.remaining -= 1;
-                continue;
+            match self.inner.next().await? {
+                CursorResult::Next { .. } if self.remaining > 0 => self.remaining -= 1,
+                CursorResult::Next {
+                    value,
+                    continuation,
+                } => {
+                    return Ok(CursorResult::Next {
+                        value,
+                        continuation: self.wrap(continuation),
+                    });
+                }
+                CursorResult::Stop {
+                    reason,
+                    continuation,
+                } => return Ok(CursorResult::stop(reason, self.wrap(continuation))),
             }
-            return Ok(result);
         }
     }
 }
@@ -197,64 +244,115 @@ where
 /// it: index entry then record lookup, or one range per outer key.
 ///
 /// The continuation nests the position of the outer cursor *before* the
-/// current outer item, the continuation the outer cursor gave with that item
-/// (its identity), and the position in its inner cursor. On resume the outer
-/// cursor is rebuilt from the first, and the inner cursor of the outer item
-/// that comes with the second is rebuilt from the third.
+/// current outer item, and the inner positions of the outer items the scan
+/// stopped in, each with the identity of its outer item. On resume the outer
+/// cursor is rebuilt from the first, and an outer item whose identity has an
+/// inner position resumes its inner cursor there; any other outer item starts
+/// its inner cursor from the beginning.
 ///
-/// The identity matters when the scan spans transactions: if the outer item
-/// was deleted in between, the outer cursor returns another item first, and
-/// the inner position means nothing for it. Any other outer item starts its
-/// inner cursor from the beginning, so nothing is lost. The position is kept
-/// until the page ends: an outer item inserted before the current one is
-/// expanded, then the current one resumes where it stopped.
+/// The identity, given by `identity(&item)`, matters when the scan spans
+/// transactions: if the outer item was deleted in between, the outer cursor
+/// returns another item first, and the inner position means nothing for it.
+/// It must tell outer items apart (a primary key, an index entry), and not
+/// depend on anything else: the continuation of a combined outer cursor also
+/// holds the positions of its other children, it is no identity. An inner
+/// position waits for its outer item until the outer cursor reaches it, across
+/// pages: an outer item inserted before the current one is expanded, even over
+/// several pages, then the current one resumes where it stopped. The position
+/// of an outer item that was deleted waits until the scan ends.
 ///
 /// An inner cursor that stops out-of-band stops the whole cursor: they usually
 /// share the transaction budget.
-pub struct FlatMap<O: Cursor, I, F> {
+pub struct FlatMap<O: Cursor, I, F, D> {
     outer: O,
     make_inner: F,
-    inner: Option<I>,
+    identity: D,
+    /// The inner cursor of the current outer item, with its identity.
+    inner: Option<(I, Vec<u8>)>,
     /// The outer position before the current outer item.
     outer_before: Continuation,
     /// The outer position after the current outer item.
     outer_after: Continuation,
-    /// On resume: the continuation the outer cursor gave with the outer item
-    /// the scan stopped in, and the inner position to resume that item from.
-    resume: Option<(Continuation, Continuation)>,
+    /// Inner positions waiting for their outer item, by identity.
+    pending: Vec<(Vec<u8>, Continuation)>,
     stopped: Option<(NoNextReason, Continuation)>,
 }
 
-impl<O, I, F> FlatMap<O, I, F>
+impl<O, I, F, D> FlatMap<O, I, F, D>
 where
     O: Cursor,
     F: FnMut(O::Item, &Continuation) -> Result<I, FdbBindingError>,
+    D: Fn(&O::Item) -> Vec<u8>,
 {
     /// Builds the cursor resuming at `continuation`.
     ///
     /// `make_outer` builds the outer cursor from its own continuation;
-    /// `make_inner` builds the inner cursor of an outer item, from the inner
-    /// continuation to resume at ([`Continuation::Start`] for a new item).
+    /// `identity` names an outer item; `make_inner` builds the inner cursor
+    /// of an outer item, from the inner continuation to resume at
+    /// ([`Continuation::Start`] for a new item).
     pub fn new(
         continuation: &Continuation,
         make_outer: impl FnOnce(&Continuation) -> Result<O, FdbBindingError>,
+        identity: D,
         make_inner: F,
     ) -> Result<Self, FdbBindingError> {
-        let [outer_before, outer_at, inner] =
-            <[Continuation; 3]>::try_from(continuation.unnest(3)?)
-                .expect("unnest returns the expected count");
+        let [outer_before, positions] = <[Continuation; 2]>::try_from(continuation.unnest(2)?)
+            .expect("unnest returns the expected count");
+        let pending = match positions {
+            Continuation::Start | Continuation::End => Vec::new(),
+            Continuation::Nested(entries) => entries
+                .iter()
+                .map(|entry| {
+                    let [identity, inner] = <[Continuation; 2]>::try_from(entry.unnest(2)?)
+                        .expect("unnest returns the expected count");
+                    match identity {
+                        Continuation::At(identity) => Ok((identity, inner)),
+                        _ => Err(ContinuationError::new("malformed outer item identity")),
+                    }
+                })
+                .collect::<Result<_, ContinuationError>>()?,
+            Continuation::At(_) => {
+                return Err(ContinuationError::new("malformed inner positions").into());
+            }
+        };
         let stopped = continuation
             .is_end()
             .then_some((NoNextReason::SourceExhausted, Continuation::End));
         Ok(Self {
             outer: make_outer(&outer_before)?,
             make_inner,
+            identity,
             inner: None,
             outer_after: outer_before.clone(),
             outer_before,
-            resume: (!inner.is_start()).then_some((outer_at, inner)),
+            pending,
             stopped,
         })
+    }
+}
+
+impl<O: Cursor, I, F, D> FlatMap<O, I, F, D> {
+    /// The continuation at `outer`, with the current outer item at `inner`
+    /// when there is one.
+    fn nest(&self, outer: &Continuation, current: Option<(&[u8], &Continuation)>) -> Continuation {
+        let entry = |identity: &[u8], inner: &Continuation| {
+            Continuation::Nested(vec![Continuation::At(identity.to_vec()), inner.clone()])
+        };
+        let entries: Vec<Continuation> = current
+            .into_iter()
+            .map(|(identity, inner)| entry(identity, inner))
+            .chain(
+                self.pending
+                    .iter()
+                    .map(|(identity, inner)| entry(identity, inner)),
+            )
+            .collect();
+        let positions = if entries.is_empty() {
+            Continuation::Start
+        } else {
+            Continuation::Nested(entries)
+        };
+        Continuation::Nested(vec![outer.clone(), positions])
     }
 
     fn halt(&mut self, reason: NoNextReason, continuation: Continuation) -> CursorResult<I::Item>
@@ -271,12 +369,13 @@ where
     }
 }
 
-impl<O, I, F> Cursor for FlatMap<O, I, F>
+impl<O, I, F, D> Cursor for FlatMap<O, I, F, D>
 where
     O: Cursor + Send,
     O::Item: Send,
     I: Cursor + Send,
     F: FnMut(O::Item, &Continuation) -> Result<I, FdbBindingError> + Send,
+    D: Fn(&O::Item) -> Vec<u8> + Send,
 {
     type Item = I::Item;
 
@@ -285,19 +384,17 @@ where
             return Ok(CursorResult::stop(*reason, continuation.clone()));
         }
         loop {
-            if let Some(inner) = self.inner.as_mut() {
+            if let Some((inner, identity)) = self.inner.as_mut() {
                 match inner.next().await? {
                     CursorResult::Next {
                         value,
                         continuation,
                     } => {
+                        let identity = identity.clone();
                         return Ok(CursorResult::Next {
                             value,
-                            continuation: Continuation::nest(&[
-                                &self.outer_before,
-                                &self.outer_after,
-                                &continuation,
-                            ]),
+                            continuation: self
+                                .nest(&self.outer_before, Some((&identity, &continuation))),
                         });
                     }
                     CursorResult::Stop {
@@ -311,11 +408,9 @@ where
                         reason,
                         continuation,
                     } => {
-                        let nested = Continuation::nest(&[
-                            &self.outer_before,
-                            &self.outer_after,
-                            &continuation,
-                        ]);
+                        let identity = identity.clone();
+                        let nested =
+                            self.nest(&self.outer_before, Some((&identity, &continuation)));
                         return Ok(self.halt(reason, nested));
                     }
                 }
@@ -325,28 +420,24 @@ where
                     value,
                     continuation,
                 } => {
-                    // The inner position only belongs to the outer item it
-                    // was taken in. Another item (the one it belonged to was
-                    // deleted, or this one was inserted before it) starts
-                    // from the beginning.
-                    let resume = match self.resume.take() {
-                        Some((at, inner)) if at == continuation => inner,
-                        pending => {
-                            self.resume = pending;
-                            Continuation::Start
-                        }
+                    // An inner position only belongs to the outer item it was
+                    // taken in; any other item starts from the beginning.
+                    let identity = (self.identity)(&value);
+                    let resume = match self.pending.iter().position(|(id, _)| *id == identity) {
+                        Some(index) => self.pending.remove(index).1,
+                        None => Continuation::Start,
                     };
-                    self.inner = Some((self.make_inner)(value, &resume)?);
+                    let inner = (self.make_inner)(value, &resume)?;
+                    self.inner = Some((inner, identity));
                     self.outer_after = continuation;
                 }
                 CursorResult::Stop {
                     reason,
                     continuation,
                 } => {
-                    // Between two outer items. An inner position that is
-                    // still waiting for its outer item goes on waiting.
-                    let (at, inner) = self.resume.take().unwrap_or_default();
-                    let nested = Continuation::nest(&[&continuation, &at, &inner]);
+                    // Between two outer items: the inner positions still
+                    // waiting for their outer item go on waiting.
+                    let nested = self.nest(&continuation, None);
                     return Ok(self.halt(reason, nested));
                 }
             }

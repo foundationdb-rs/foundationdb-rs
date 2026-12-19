@@ -97,7 +97,8 @@ pub struct ClientBudget {
     /// This is the "scanned records" limit of a scan: every cursor of
     /// [`crate::cursor`] on the transaction draws from it, and stops with
     /// [`NoNextReason::ScanLimitReached`](crate::cursor::NoNextReason::ScanLimitReached)
-    /// once it is spent.
+    /// once it is reached. A cursor always returns its first item, so a page
+    /// may go over it by that item.
     pub max_keys_values_fetched: Option<u64>,
     /// Where [`time_limit`](Self::time_limit) reads time from, `None` meaning
     /// the [`WallClock`].

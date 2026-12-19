@@ -72,18 +72,40 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 ///   [`KeyValueCursor::continuation`] in the same transaction and starts from
 ///   that checkpoint instead.
 ///
-/// Range and direction live here, so a continuation cannot be resumed over
-/// another range or in the other direction by mistake; snapshot, streaming
-/// mode and limits are per cursor ([`cursor_with`](Self::cursor_with)).
-/// Persist only the token, [`continuation`](Self::continuation), never the
-/// range: [`resume`](Self::resume) needs the same range again.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Range and direction live here, so the pages of a scan cannot be applied to
+/// a scan over another range or in the other direction: a clone, and a state
+/// whose direction or continuation was set again, are new scans whose pages
+/// are foreign to the original. Snapshot, streaming mode and limits are per
+/// cursor ([`cursor_with`](Self::cursor_with)).
+///
+/// A token, [`continuation`](Self::continuation) encoded, holds neither the
+/// range nor the direction: [`resume`](Self::resume) needs the same subspace
+/// again, and [`reverse`](Self::reverse) again for a reverse scan.
+#[derive(Debug, PartialEq, Eq)]
 pub struct ScanState {
     id: u64,
     begin: Vec<u8>,
     end: Vec<u8>,
     reverse: bool,
     continuation: Continuation,
+}
+
+fn next_scan_id() -> u64 {
+    NEXT_SCAN_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Clone for ScanState {
+    /// Another scan from the same position: pages of one are foreign to the
+    /// other, so two forks of a scan cannot be mixed up.
+    fn clone(&self) -> Self {
+        Self {
+            id: next_scan_id(),
+            begin: self.begin.clone(),
+            end: self.end.clone(),
+            reverse: self.reverse,
+            continuation: self.continuation.clone(),
+        }
+    }
 }
 
 impl ScanState {
@@ -96,7 +118,7 @@ impl ScanState {
     /// A scan of the keys `begin <= key < end`, from the start.
     pub fn range(begin: impl Into<Vec<u8>>, end: impl Into<Vec<u8>>) -> Self {
         Self {
-            id: NEXT_SCAN_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_scan_id(),
             begin: begin.into(),
             end: end.into(),
             reverse: false,
@@ -120,16 +142,20 @@ impl ScanState {
     }
 
     /// Resumes from `continuation`, which must come from a scan of the same
-    /// range, in the same direction.
+    /// range, in the same direction. Pages of the scan before are foreign to
+    /// the result.
     pub fn with_continuation(mut self, continuation: Continuation) -> Self {
         self.continuation = continuation;
+        self.id = next_scan_id();
         self
     }
 
     /// Scans from the end of the range to its beginning. Set it before the
-    /// first page, or together with a continuation produced in reverse.
+    /// first page, or together with a continuation produced in reverse. Pages
+    /// of the scan before are foreign to the result.
     pub fn reverse(mut self, reverse: bool) -> Self {
         self.reverse = reverse;
+        self.id = next_scan_id();
         self
     }
 

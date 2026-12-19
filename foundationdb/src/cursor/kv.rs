@@ -46,7 +46,9 @@ impl CursorOptions {
     }
 
     /// The streaming mode of the underlying reads. Default
-    /// [`StreamingMode::Iterator`].
+    /// [`StreamingMode::Iterator`]. [`StreamingMode::Exact`] reads exactly
+    /// what the row limit or the key budget leaves; without either, it reads
+    /// as [`StreamingMode::WantAll`].
     pub fn mode(mut self, mode: StreamingMode) -> Self {
         self.mode = mode;
         self
@@ -151,8 +153,8 @@ impl KeyValueCursorBuilder {
     ///
     /// # Errors
     ///
-    /// When the continuation resumes outside of the range, which happens with
-    /// a continuation of another cursor.
+    /// When the continuation resumes outside of the range, or is a
+    /// [`Nested`](Continuation::Nested) one: a continuation of another cursor.
     pub fn build(self, trx: &Transaction) -> Result<KeyValueCursor<'_>, ContinuationError> {
         let prefix_len = common_prefix_len(&self.begin, &self.end);
         let prefix = self.begin[..prefix_len].to_vec();
@@ -443,7 +445,12 @@ impl<'t> KeyValueCursor<'t> {
                 end: self.fetch_end.clone(),
                 limit: Some(limit),
                 target_bytes,
-                mode: self.options.mode,
+                // Exact needs a limit (exact_mode_without_limits): without a
+                // row limit or a key budget, the whole range is wanted.
+                mode: match self.options.mode {
+                    StreamingMode::Exact if limit == 0 => StreamingMode::WantAll,
+                    mode => mode,
+                },
                 reverse: self.reverse,
                 ..RangeOption::default()
             };

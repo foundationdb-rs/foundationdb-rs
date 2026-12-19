@@ -294,12 +294,16 @@ async fn simple_combinators_forward_continuations() -> Result<(), FdbBindingErro
     let subspace = fill(&db, "simple", 20).await?;
     let trx = db.create_trx()?;
 
-    let cursor = KeyValueCursor::builder(&subspace)
-        .build(&trx)?
-        .map(|kv| index(&subspace, &kv))
-        .filter(|i| i % 3 == 0)
-        .skip(1)
-        .map_while(|i| (i < 15).then_some(i * 10));
+    let cursor = Skip::new(&Continuation::Start, 1, |c| {
+        Ok::<_, FdbBindingError>(
+            KeyValueCursor::builder(&subspace)
+                .continuation(c.clone())
+                .build(&trx)?
+                .map(|kv| index(&subspace, &kv))
+                .filter(|i| i % 3 == 0),
+        )
+    })?
+    .map_while(|i| (i < 15).then_some(i * 10));
     let (items, reason, continuation) = drain(cursor).await?;
     assert_eq!(items, vec![30, 60, 90, 120]);
     assert_eq!(reason, NoNextReason::SourceExhausted);
@@ -369,6 +373,7 @@ async fn flat_map_resumes_inside_the_inner_cursor() -> Result<(), FdbBindingErro
                         .continuation(outer.clone())
                         .build(trx)?)
                 },
+                |kv: &FdbValue| kv.key().to_vec(),
                 |parent, inner| {
                     let parent = index(&parents, &parent);
                     Ok(KeyValueCursor::builder(&children.subspace(&(parent,)))
@@ -426,6 +431,7 @@ async fn flat_map_resume_follows_its_outer_item() -> Result<(), FdbBindingError>
                     .continuation(outer.clone())
                     .build(trx)?)
             },
+            |kv: &FdbValue| kv.key().to_vec(),
             |parent, inner| {
                 let parent = index(parents, &parent);
                 Ok(KeyValueCursor::builder(&children.subspace(&(parent,)))
@@ -830,10 +836,11 @@ async fn chained_cursor_skip_scan() -> Result<(), FdbBindingError> {
         |group: &String| group.as_bytes().to_vec(),
         move |previous| next_group(trx, subspace_ref, previous),
     )?;
+    // Like a key-value cursor, it stops once the limit is reached.
     let (items, reason, continuation) = drain(cursor).await?;
-    assert_eq!(items, vec!["a", "b"]);
+    assert_eq!(items, vec!["a"]);
     assert_eq!(reason, NoNextReason::ScanLimitReached);
-    assert_eq!(continuation, Continuation::At(b"b".to_vec()));
+    assert_eq!(continuation, Continuation::At(b"a".to_vec()));
 
     cleanup(&db, &subspace).await
 }

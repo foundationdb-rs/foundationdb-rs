@@ -98,7 +98,7 @@ use std::time::Duration;
 
 use foundationdb::cursor::{
     Chained, Concat, Continuation, ContinuationCodec, CursorExt, FlatMap, Intersection,
-    KeyValueCursor, NoNextReason, Page, ScanError, ScanState, Union,
+    KeyValueCursor, NoNextReason, Page, ScanError, ScanState, Skip, Union,
 };
 use foundationdb::env::Clock;
 use foundationdb::future::FdbValue;
@@ -480,6 +480,7 @@ async fn scan_page(
             let mut cursor = FlatMap::new(
                 continuation,
                 |c| leaf(trx, outer_span, *outer_reverse, c, plan),
+                |kv: &FdbValue| kv.key().to_vec(),
                 |kv: FdbValue, c: &Continuation| {
                     let outer_key = kv.key().to_vec();
                     let group = inner.group_span(outer.suffix(&outer_key));
@@ -1353,15 +1354,16 @@ impl CursorWorkload {
                             stop_mod,
                             ..
                         } => {
-                            run_paged(trx, &env, |continuation, plan, first| {
-                                Ok(leaf(trx, span, *reverse, continuation, plan)?
-                                    // Skipped on the first page only.
-                                    .skip(if first { *skip } else { 0 })
-                                    .filter(|kv: &FdbValue| keeps(kv.key(), *filter_mod))
-                                    .map_while(|kv: FdbValue| {
-                                        (!ends(kv.key(), *stop_mod)).then(|| kv.key().to_vec())
-                                    })
-                                    .limit_rows(plan.wrap_limit))
+                            run_paged(trx, &env, |continuation, plan, _| {
+                                // The count left to skip is in the continuation.
+                                Ok(Skip::new(continuation, *skip as u64, |c| {
+                                    leaf(trx, span, *reverse, c, plan)
+                                })?
+                                .filter(|kv: &FdbValue| keeps(kv.key(), *filter_mod))
+                                .map_while(|kv: FdbValue| {
+                                    (!ends(kv.key(), *stop_mod)).then(|| kv.key().to_vec())
+                                })
+                                .limit_rows(plan.wrap_limit))
                             })
                             .await?
                         }
@@ -1433,6 +1435,7 @@ impl CursorWorkload {
                                 Ok(FlatMap::new(
                                     continuation,
                                     |c| leaf(trx, outer_span, *outer_reverse, c, plan),
+                                    |kv: &FdbValue| kv.key().to_vec(),
                                     move |kv: FdbValue, c: &Continuation| {
                                         // The rows of the inner table in the group
                                         // of the outer key.
@@ -1721,7 +1724,13 @@ impl CursorWorkload {
                             |kv: &FdbValue| kv.key().to_vec(),
                         )
                         .is_err(),
-                        FlatMap::new(&at, build, |_: FdbValue, c: &Continuation| build(c)).is_err(),
+                        FlatMap::new(
+                            &at,
+                            build,
+                            |kv: &FdbValue| kv.key().to_vec(),
+                            |_: FdbValue, c: &Continuation| build(c),
+                        )
+                        .is_err(),
                     ];
                     wrong_shapes.push(
                         Chained::new(
@@ -1862,25 +1871,39 @@ impl CursorWorkload {
         Ok(scan.reverse(reverse))
     }
 
-    /// Nemesis: a page applied twice, and the page of another scan. Both must
-    /// be refused, with the right error, and leave the state as it was.
-    /// `scan` was just advanced by `page`.
-    fn nemesis_pages(&mut self, scan: &ScanState, page: &Page, span: &Span) {
-        let mut replayed = scan.clone();
-        match replayed.advance(page.clone()) {
-            Err(ScanError::StalePage) if &replayed == scan => self.bump("stale_page_rejected"),
+    /// Nemesis: a page applied twice, the page applied to a clone, and the
+    /// page of another scan. All must be refused, with the right error, and
+    /// leave the state as it was. `scan` was just advanced by `page`.
+    fn nemesis_pages(&mut self, scan: &mut ScanState, page: &Page, span: &Span) {
+        let before = scan.continuation().clone();
+        match scan.advance(page.clone()) {
+            Err(ScanError::StalePage) if scan.continuation() == &before => {
+                self.bump("stale_page_rejected")
+            }
             other => self.error(
                 "CursorStalePageAccepted",
                 format!("replaying {page:?} on {scan:?} gave {other:?}"),
             ),
         }
-        // Same range, same position: only the identity differs.
+        // A clone is another scan: same range, same position, other identity.
+        let mut fork = scan.clone();
+        match fork.advance(page.clone()) {
+            Err(ScanError::ForeignPage) if fork.continuation() == &before => {
+                self.bump("foreign_page_rejected")
+            }
+            result => self.error(
+                "CursorForeignPageAccepted",
+                format!("applying {page:?} to a clone gave {result:?}"),
+            ),
+        }
+        // Same range, at the start of the page: only the identity differs.
         let mut other = ScanState::range(span.begin.clone(), span.end.clone())
             .reverse(scan.is_reverse())
             .with_continuation(Continuation::Start);
-        let before = other.clone();
         match other.advance(page.clone()) {
-            Err(ScanError::ForeignPage) if other == before => self.bump("foreign_page_rejected"),
+            Err(ScanError::ForeignPage) if other.continuation().is_start() => {
+                self.bump("foreign_page_rejected")
+            }
             result => self.error(
                 "CursorForeignPageAccepted",
                 format!("applying {page:?} to another scan gave {result:?}"),
@@ -1966,7 +1989,7 @@ impl CursorWorkload {
                 return None;
             }
             if nemesis && self.has(knob::STALE_PAGE) {
-                self.nemesis_pages(&scan, &page, span);
+                self.nemesis_pages(&mut scan, &page, span);
             }
             // The token leaves the process and comes back: a new state, built
             // from the token only.
@@ -2517,8 +2540,9 @@ impl CursorWorkload {
                 }
                 if self.has(knob::STALE_PAGE) {
                     let span = self.tables[job.table].span.clone();
-                    let scan = job.scan.as_ref().expect("resumed above").clone();
-                    self.nemesis_pages(&scan, &page, &span);
+                    let mut scan = job.scan.take().expect("resumed above");
+                    self.nemesis_pages(&mut scan, &page, &span);
+                    job.scan = Some(scan);
                 }
                 true
             }

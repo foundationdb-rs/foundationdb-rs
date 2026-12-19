@@ -19,8 +19,7 @@
 //! nor *where* to resume. A [`Cursor`] answers both. Every call to
 //! [`Cursor::next`] returns a [`CursorResult`], either an item with the
 //! [`Continuation`] that resumes right after it, or a [`NoNextReason`] with the
-//! continuation that resumes where the cursor stopped. There is no way to get a
-//! continuation that is not valid.
+//! continuation that resumes where the cursor stopped.
 //!
 //! # The three layers
 //!
@@ -137,9 +136,10 @@ pub(crate) fn reason_of(kind: BudgetKind) -> NoNextReason {
 /// What a [`Cursor`] returns: an item, or the reason it stopped. Either way
 /// with the continuation that resumes right after.
 ///
-/// The constructors keep the invariant of the Record Layer: a stop carries
-/// [`Continuation::End`] if and only if its reason is
-/// [`SourceExhausted`](NoNextReason::SourceExhausted).
+/// The cursors of this module keep the invariant of the Record Layer: a stop
+/// carries [`Continuation::End`] if and only if its reason is
+/// [`SourceExhausted`](NoNextReason::SourceExhausted). A cursor of your own
+/// must keep it too; [`CursorResult::stop`] enforces half of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CursorResult<T> {
     /// An item, and the continuation that resumes right after it.
@@ -286,14 +286,6 @@ pub trait CursorExt: Cursor + Sized {
     /// limit of the new page again.
     fn limit_rows(self, limit: usize) -> LimitRows<Self> {
         LimitRows::new(self, limit)
-    }
-
-    /// Skips the first `count` items.
-    ///
-    /// The skip is not part of the continuation: when resuming, do not skip
-    /// again (the Record Layer clears it the same way).
-    fn skip(self, count: usize) -> Skip<Self> {
-        Skip::new(self, count)
     }
 
     /// Drops the continuations: a [`Stream`] of the items, ending at the first

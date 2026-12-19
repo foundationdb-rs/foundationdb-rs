@@ -28,7 +28,23 @@ struct Child<C: Cursor> {
 impl<C: Cursor + Send> Child<C> {
     async fn fill(&mut self) -> Result<(), FdbBindingError> {
         if self.head.is_none() {
-            self.head = Some(self.cursor.next().await?);
+            let head = self.cursor.next().await?;
+            // A child can move without handing out an item (a filter, a skip,
+            // an intersection skipping what does not match) and then stop
+            // out-of-band: its stop continuation is past everything it read,
+            // the last consumed item is not. Resuming from the latter would
+            // read the same rows again, and stop at the same place, forever.
+            // A head is only filled once the previous one was consumed, so the
+            // stop continuation is where this child resumes.
+            if let CursorResult::Stop {
+                reason,
+                continuation,
+            } = &head
+                && !reason.is_source_exhausted()
+            {
+                self.consumed = continuation.clone();
+            }
+            self.head = Some(head);
         }
         Ok(())
     }
@@ -95,6 +111,11 @@ fn nest_children<C: Cursor>(children: &[Child<C>]) -> Continuation {
 /// It stops when every child is exhausted, or as soon as a child that is not
 /// exhausted stops: without its next item the order cannot be kept. The
 /// reason is then the strongest reason among the stopped children.
+///
+/// A child seen exhausted is recorded as [`End`](Continuation::End): rows
+/// inserted into it before the next page are not read. Resuming it from its
+/// last item instead could return a row behind what the union already
+/// returned, out of order. The Record Layer's union does the same.
 pub struct Union<C: Cursor, F> {
     children: Vec<Child<C>>,
     key: F,
