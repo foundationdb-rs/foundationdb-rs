@@ -26,6 +26,9 @@
 //! * `SharedBudget`: two cursors drawing from the budget of one transaction.
 //! * `CombinatorScan`: a concatenation, a merge or a flat map scanned across
 //!   transactions while the tables change between its pages.
+//! * `TreeScan`, `TreeMutate`: random trees of cursors against a reference
+//!   evaluator, see `trees`. Every client completes a minimum of them before
+//!   it ends, however slow the simulator made its transactions.
 //!
 //! Adversarial inputs: empty suffix (the key equal to the range begin), 0x00
 //! and 0xff bytes, long keys, keys right at the bounds of the range and
@@ -57,6 +60,10 @@
 //!   and `support::run_paged`): `End` if and only if `SourceExhausted`, sticky
 //!   stops, truthful reasons, continuation of an item = its key without the
 //!   shared prefix, the free initial pass, every page progresses;
+//! * the budget (`support::check_budget`): a stop names a limit the
+//!   transaction did reach, a page keeps its key budget (one row per leaf
+//!   over it at most), a plain leaf hands out every row it fetched;
+//! * a run never fails with an error that is not an error of `FoundationDB`;
 //! * reference model: the pages of a scan, put together, are exactly the rows
 //!   of the model, in order, forward and in reverse; tokens round-trip;
 //! * combinators: paged = uninterrupted = computed from the model;
@@ -88,6 +95,21 @@
 //! checks that the runner did flag `maybe_committed`, and rebuilds the state
 //! from the stored token.
 
+#![warn(clippy::pedantic)]
+// Random draws are bounded far below every integer width they are cast to,
+// and the operations are long because each one is a scenario read top to
+// bottom; these pedantic lints would only add noise to a test workload.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::match_same_arms,
+    clippy::similar_names,
+    clippy::wildcard_imports,
+    clippy::too_many_lines
+)]
+
 mod commons;
 mod support;
 mod trees;
@@ -104,7 +126,7 @@ use foundationdb::cursor::{
 use foundationdb::env::Clock;
 use foundationdb::future::FdbValue;
 use foundationdb::options::{MutationType, StreamingMode};
-use foundationdb::tuple::{Subspace, Versionstamp, pack, unpack};
+use foundationdb::tuple::{Bytes, Element, Subspace, Versionstamp, pack, unpack};
 use foundationdb::{BudgetKind, FdbBindingError, RangeOption, Transaction};
 use foundationdb_simulation::{
     Metric, Metrics, RustWorkload, Severity, SimDatabase, SingleRustWorkload, WorkloadContext,
@@ -113,11 +135,13 @@ use foundationdb_simulation::{
 use futures_util::TryStreamExt;
 
 use support::{
-    Codec, MergeKey, PagePlan, PagedEnv, Shared, Span, Stats, Table, amount, bump, check_kv_page,
-    check_page, drain, hex, hex_list, keys_in, leaf, merge, read_span, reason_counter, run_paged,
-    through_token,
+    Codec, MergeKey, PagePlan, PageReads, PagedEnv, Shared, Span, Stats, Table, amount, bump,
+    check_budget, check_kv_page, check_page, drain, hex, hex_list, keys_in, leaf, merge, read_span,
+    reason_counter, run_paged, through_token,
 };
 
+/// The tree scans every client completes at least, see `start`.
+const MIN_TREE_SCANS: u64 = 30;
 /// Tables per client.
 const TABLES: usize = 3;
 /// Rows per table after setup.
@@ -210,7 +234,7 @@ impl Op {
             Op::CommonsMutate => (0, 20, "op_commons_mutate"),
             Op::CommonsScan => (0, 15, "op_commons_scan"),
             // Random cursor trees against a reference evaluator, see `trees`.
-            Op::TreeScan => (0, 15, "op_tree_scan"),
+            Op::TreeScan => (0, 30, "op_tree_scan"),
             Op::TreeMutate => (0, 6, "op_tree_mutate"),
         }
     }
@@ -271,7 +295,13 @@ const FORCED_WITNESSES: [&str; 27] = [
 
 /// Counters that depend on the faults the simulator injects: reported, never
 /// required.
-const PROBABILISTIC_WITNESSES: [&str; 26] = [
+const PROBABILISTIC_WITNESSES: [&str; 32] = [
+    "tree_union_reasons_checked",
+    "tree_transactions",
+    "tree_pages",
+    "tree_node_heads",
+    "tree_tail_scans",
+    "bad_token_well_formed",
     "tree_static_scans",
     "tree_moving_scans",
     "tree_item_resumes",
@@ -438,13 +468,22 @@ async fn scan_page(
     shared: &Shared,
 ) -> Result<ScanPage, FdbBindingError> {
     const WHAT: &str = "combinator_scan";
-    fn page(drained: support::Drained<Vec<u8>>) -> ScanPage {
+    // `leaves`: how many leaf cursors the pipeline built, when it is known.
+    let page = |drained: support::Drained<Vec<u8>>, leaves: Option<u64>| -> ScanPage {
+        check_budget(
+            shared,
+            WHAT,
+            plan,
+            drained.items.len(),
+            drained.stop,
+            &PageReads::pipeline(trx, leaves),
+        );
         (
             drained.items.into_iter().map(|(id, _)| id).collect(),
             drained.stop,
             drained.continuation,
         )
-    }
+    };
     trx.set_client_budget(plan.budget(clock));
     Ok(match shape {
         Shape::Concat { first, second } => {
@@ -455,7 +494,10 @@ async fn scan_page(
             )?
             .map(|kv: FdbValue| kv.key().to_vec())
             .limit_rows(plan.wrap_limit);
-            page(drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?)
+            page(
+                drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
+                Some(2),
+            )
         }
         Shape::Merge {
             intersection,
@@ -475,12 +517,18 @@ async fn scan_page(
                 let mut cursor = Intersection::new(continuation, children.len(), child, merge_key)?
                     .map(suffix)
                     .limit_rows(plan.wrap_limit);
-                page(drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?)
+                page(
+                    drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
+                    Some(children.len() as u64),
+                )
             } else {
                 let mut cursor = Union::new(continuation, children.len(), child, merge_key)?
                     .map(suffix)
                     .limit_rows(plan.wrap_limit);
-                page(drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?)
+                page(
+                    drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
+                    Some(children.len() as u64),
+                )
             }
         }
         Shape::FlatMap {
@@ -503,7 +551,10 @@ async fn scan_page(
                 },
             )?
             .limit_rows(plan.wrap_limit);
-            page(drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?)
+            page(
+                drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
+                None,
+            )
         }
         Shape::Pipeline { .. } | Shape::Chained { .. } => {
             unreachable!("not scanned across transactions")
@@ -730,7 +781,7 @@ impl CursorWorkload {
 
     fn gen_codec(&self) -> Codec {
         if self.has(knob::CUSTOM_CODEC) && self.chance(50) {
-            Codec::Bound(self.context.rnd() as u64)
+            Codec::Bound(u64::from(self.context.rnd()))
         } else {
             Codec::Default
         }
@@ -826,9 +877,9 @@ impl CursorWorkload {
     }
 
     /// An invariant does not hold: fails the simulation.
-    fn error(&mut self, name: &str, detail: String) {
+    fn error(&mut self, name: &str, detail: impl AsRef<str>) {
         self.errors += 1;
-        let detail: String = detail.chars().take(1500).collect();
+        let detail: String = detail.as_ref().chars().take(1500).collect();
         self.context.trace(
             Severity::Error,
             name,
@@ -844,6 +895,13 @@ impl CursorWorkload {
     /// A run failed with an error the runner does not retry. Nothing is known
     /// to be wrong, but nothing was checked either: counted and traced.
     fn run_error(&mut self, what: &str, error: &FdbBindingError) {
+        // Only an error of FoundationDB says nothing about the cursors: any
+        // other one is a cursor that failed, or that refused a continuation
+        // the workload got from a cursor.
+        if error.get_fdb_error().is_none() {
+            self.error("CursorUnexpectedError", format!("{what}: {error:?}"));
+            return;
+        }
         self.bump("run_errors");
         self.context.trace(
             Severity::Warn,
@@ -986,7 +1044,7 @@ impl CursorWorkload {
     }
 
     fn ledger_key(&self) -> Vec<u8> {
-        self.root.pack(&("ledger", self.client_id as i64))
+        self.root.pack(&("ledger", i64::from(self.client_id)))
     }
 
     /// After a failed mutation run the model is rebuilt from the database:
@@ -1023,7 +1081,7 @@ impl CursorWorkload {
 
     async fn op_mutate(&mut self, db: &SimDatabase) {
         let mut mutations = Vec::new();
-        for _ in 0..1 + self.rnd(5) {
+        for _ in 0..=self.rnd(5) {
             let index = self.rnd(TABLES as u32) as usize;
             let table = &self.tables[index];
             let existing = (!table.model.is_empty()).then(|| {
@@ -1146,6 +1204,14 @@ impl CursorWorkload {
                         let mut cursor = leaf(&trx, span, reverse, &resumed, plan)?;
                         let drained = drain(&mut cursor, &resumed, plan.cap, shared, WHAT).await?;
                         check_kv_page(shared, WHAT, span, &resumed, &drained, &cursor, plan);
+                        check_budget(
+                            shared,
+                            WHAT,
+                            plan,
+                            drained.items.len(),
+                            drained.stop,
+                            &PageReads::plain_leaf(&trx),
+                        );
                         check_page(shared, WHAT, &cursor.into_page(), &drained);
                         bump(&mut stats, "pages");
                         bump(&mut stats, reason_counter(drained.stop));
@@ -1631,7 +1697,7 @@ impl CursorWorkload {
         const WHAT: &str = "bad_tokens";
         let mut problems: Vec<String> = Vec::new();
         let mut rejected = 0;
-        let query = self.context.rnd() as u64;
+        let query = u64::from(self.context.rnd());
         let bound = Codec::Bound(query);
         for _ in 0..8 {
             let continuation = self.gen_continuation(0);
@@ -1666,6 +1732,43 @@ impl CursorWorkload {
                         }
                     }
                 }
+            }
+            // A token is the name of a position: two tokens never decode to
+            // the same continuation. Elements added to a valid token, removed
+            // from it or changed in it give a well-formed tuple; it is refused,
+            // or it is the token of what it decodes to.
+            let token = Continuation::to_bytes(&continuation);
+            if let Ok(mut elements) = unpack::<Vec<Element>>(&token) {
+                let extra = match self.rnd(5) {
+                    0 => Element::Nil,
+                    1 => Element::Bytes(Bytes::from(self.gen_suffix())),
+                    2 => Element::String("a".into()),
+                    _ => Element::Int(i64::from(self.rnd(5)) - 1),
+                };
+                let at = self.rnd(elements.len() as u32) as usize;
+                match self.rnd(5) {
+                    0 => elements.push(extra),
+                    1 => elements.insert(at, extra),
+                    2 => drop(elements.remove(at)),
+                    3 => elements[at] = extra,
+                    _ => elements.insert(at, elements[at].clone()),
+                }
+                let bad = pack(&Element::Tuple(elements));
+                match Continuation::from_bytes(&bad) {
+                    Err(_) => rejected += 1,
+                    Ok(decoded) => {
+                        self.bump("bad_token_well_formed");
+                        if decoded.to_bytes() != bad {
+                            problems.push(format!(
+                                "the token {} decodes to {decoded:?}, whose token is {}",
+                                hex(&bad),
+                                hex(&decoded.to_bytes())
+                            ));
+                        }
+                    }
+                }
+            } else {
+                problems.push(format!("the token of {continuation:?} is not a tuple"));
             }
             let token = bound.encode(&continuation);
             match Codec::Bound(query.wrapping_add(1)).decode(&token) {
@@ -1883,7 +1986,7 @@ impl CursorWorkload {
         let before = scan.continuation().clone();
         match scan.advance(page.clone()) {
             Err(ScanError::StalePage) if scan.continuation() == &before => {
-                self.bump("stale_page_rejected")
+                self.bump("stale_page_rejected");
             }
             other => self.error(
                 "CursorStalePageAccepted",
@@ -1894,20 +1997,43 @@ impl CursorWorkload {
         let mut fork = scan.clone();
         match fork.advance(page.clone()) {
             Err(ScanError::ForeignPage) if fork.continuation() == &before => {
-                self.bump("foreign_page_rejected")
+                self.bump("foreign_page_rejected");
             }
             result => self.error(
                 "CursorForeignPageAccepted",
                 format!("applying {page:?} to a clone gave {result:?}"),
             ),
         }
+        // A state whose direction or continuation is set again is a new scan,
+        // even when set to what it was: the page of the scan before is foreign
+        // to it, not stale. The scan goes on with the new state.
+        let reverse = scan.is_reverse();
+        let placeholder = ScanState::range(span.begin.clone(), span.end.clone());
+        let taken = std::mem::replace(scan, placeholder);
+        let mut again = if self.chance(50) {
+            taken.reverse(reverse)
+        } else {
+            taken.with_continuation(before.clone())
+        };
+        match again.advance(page.clone()) {
+            Err(ScanError::ForeignPage)
+                if again.continuation() == &before && again.is_reverse() == reverse =>
+            {
+                self.bump("foreign_page_rejected");
+            }
+            result => self.error(
+                "CursorForeignPageAccepted",
+                format!("applying {page:?} to the scan set again gave {result:?}"),
+            ),
+        }
+        *scan = again;
         // Same range, at the start of the page: only the identity differs.
         let mut other = ScanState::range(span.begin.clone(), span.end.clone())
             .reverse(scan.is_reverse())
             .with_continuation(Continuation::Start);
         match other.advance(page.clone()) {
             Err(ScanError::ForeignPage) if other.continuation().is_start() => {
-                self.bump("foreign_page_rejected")
+                self.bump("foreign_page_rejected");
             }
             result => self.error(
                 "CursorForeignPageAccepted",
@@ -1957,6 +2083,14 @@ impl CursorWorkload {
                         let mut cursor = scan.cursor_with(&trx, plan.options())?;
                         let drained = drain(&mut cursor, start, plan.cap, shared, WHAT).await?;
                         check_kv_page(shared, WHAT, span, start, &drained, &cursor, plan);
+                        check_budget(
+                            shared,
+                            WHAT,
+                            plan,
+                            drained.items.len(),
+                            drained.stop,
+                            &PageReads::plain_leaf(&trx),
+                        );
                         let page = cursor.into_page();
                         check_page(shared, WHAT, &page, &drained);
                         let rows: Vec<(Vec<u8>, Vec<u8>)> = drained
@@ -2337,7 +2471,7 @@ impl CursorWorkload {
         let table = self.rnd(TABLES as u32) as usize;
         let reverse = self.gen_reverse();
         let codec = self.gen_codec();
-        let subspace = self.root.subspace(&("job", self.client_id as i64, id));
+        let subspace = self.root.subspace(&("job", i64::from(self.client_id), id));
         let mut job = Job {
             table,
             reverse,
@@ -2470,6 +2604,14 @@ impl CursorWorkload {
                     let mut cursor = scan.cursor_with(&trx, plan.options())?;
                     let drained = drain(&mut cursor, start, plan.cap, shared, WHAT).await?;
                     check_kv_page(shared, WHAT, span, start, &drained, &cursor, plan);
+                    check_budget(
+                        shared,
+                        WHAT,
+                        plan,
+                        drained.items.len(),
+                        drained.stop,
+                        &PageReads::plain_leaf(&trx),
+                    );
                     let page = cursor.into_page();
                     check_page(shared, WHAT, &page, &drained);
                     trx.clear_client_budget();
@@ -2569,17 +2711,14 @@ impl CursorWorkload {
                 self.bump("job_replays_detected");
                 job.pages_unknown = true;
                 let position = stored.and_then(|token| job.codec.decode(&token).ok());
-                match position {
-                    Some(position) => {
-                        self.account(job, position);
-                        // Rebuilt from the stored token on the next page.
-                        job.scan = None;
-                        true
-                    }
-                    None => {
-                        self.error("CursorJobCheckpointLost", String::new());
-                        false
-                    }
+                if let Some(position) = position {
+                    self.account(job, position);
+                    // Rebuilt from the stored token on the next page.
+                    job.scan = None;
+                    true
+                } else {
+                    self.error("CursorJobCheckpointLost", String::new());
+                    false
                 }
             }
             Err(error) => {
@@ -2722,7 +2861,7 @@ impl CursorWorkload {
         let Some(mut job) = self.job.take() else {
             return self.job_start(db).await;
         };
-        for _ in 0..1 + self.rnd(3) {
+        for _ in 0..=self.rnd(3) {
             if job.position.is_end() || !self.job_page(db, &mut job).await {
                 break;
             }
@@ -2855,7 +2994,10 @@ impl CursorWorkload {
                     self.run_op(db, op).await;
                 }
             }
-            // A whole job, with a crash in the middle.
+            // A whole job, with a crash in the middle. The mutations above
+            // may have cleared most of a table: the crash comes after the
+            // second page, the job needs a third one.
+            self.top_up(db).await;
             self.forced_plan.set(0);
             let verified = self.count("jobs_verified");
             for _ in 0..200 {
@@ -2911,7 +3053,7 @@ impl CursorWorkload {
             for reverse in [false, true] {
                 match self.scan_rows(db, table, &span, reverse, false).await {
                     Some(rows) => self.expect_model(table, &span, reverse, &rows, "final scan"),
-                    None => self.error("CursorCheckRunFailed", "final scan".to_string()),
+                    None => self.error("CursorCheckRunFailed", "final scan"),
                 }
             }
         }
@@ -3002,11 +3144,22 @@ impl RustWorkload for CursorWorkload {
             self.run_op(&db, op).await;
             self.rounds += 1;
             // Every round waits on simulated time, whatever its operation did.
-            let pause = Duration::from_millis(1 + self.rnd(50) as u64);
+            let pause = Duration::from_millis(1 + u64::from(self.rnd(50)));
             if let Err(error) = self.context.delay(pause).await {
                 self.error("CursorDelayFailed", format!("{error:?}"));
                 break;
             }
+        }
+        // The simulator can make every transaction take seconds: a client
+        // then runs a handful of rounds in its whole duration. Whatever
+        // happened, every client scans some trees before it ends.
+        let scans = |this: &Self| this.count("tree_static_scans") + this.count("tree_moving_scans");
+        for _ in 0..2 * MIN_TREE_SCANS {
+            if scans(self) >= MIN_TREE_SCANS {
+                break;
+            }
+            self.bump("tree_tail_scans");
+            self.run_op(&db, Op::TreeScan).await;
         }
         if self.client_id == 0 {
             self.forced_tail(&db).await;
@@ -3050,7 +3203,7 @@ impl RustWorkload for CursorWorkload {
         self.counters
             .insert("maybe_committed_attempts", self.shared.maybe_committed());
         for witness in FORCED_WITNESSES.iter().chain(&PROBABILISTIC_WITNESSES) {
-            details.push((witness.to_string(), self.count(witness).to_string()));
+            details.push(((*witness).to_string(), self.count(witness).to_string()));
         }
         let (severity, name) = if self.errors == 0 {
             (Severity::Info, "CursorCheckPassed")

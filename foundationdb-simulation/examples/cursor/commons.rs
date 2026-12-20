@@ -105,7 +105,7 @@ impl CursorWorkload {
             0 => 0,
             1 => SLOTS - 1,
             2 => u16::MAX,
-            _ => self.rnd(SLOTS as u32) as u16,
+            _ => self.rnd(u32::from(SLOTS)) as u16,
         };
         let mut key = self.slot_key(slot, NOISE);
         key.push(self.client_id as u8);
@@ -149,7 +149,7 @@ impl CursorWorkload {
     /// Writes noise in its own transaction. Nothing to check: the scans of
     /// the other clients are the ones that must cope with it.
     pub(crate) async fn op_commons_mutate(&mut self, db: &SimDatabase) {
-        let mutations: Vec<Mutation> = (0..1 + self.rnd(6)).map(|_| self.gen_noise()).collect();
+        let mutations: Vec<Mutation> = (0..=self.rnd(6)).map(|_| self.gen_noise()).collect();
         let result = {
             let mutations = &mutations;
             self.shared
@@ -181,10 +181,10 @@ impl CursorWorkload {
         // Two anchors cut the range: the halves of the merges overlap between
         // them, the concatenation splits at the first one.
         let mut cuts = [
-            self.rnd(ANCHORS as u32) as u16 * 4,
-            self.rnd(ANCHORS as u32) as u16 * 4,
+            self.rnd(u32::from(ANCHORS)) as u16 * 4,
+            self.rnd(u32::from(ANCHORS)) as u16 * 4,
         ];
-        cuts.sort();
+        cuts.sort_unstable();
         let low = Span {
             begin: span.begin.clone(),
             end: if pipeline == Pipeline::Concat {
@@ -258,7 +258,7 @@ impl CursorWorkload {
             let plan = &plan;
             // Writes of the page transaction itself, before it reads.
             let inject: Vec<Mutation> = if self.chance(30) {
-                (0..1 + self.rnd(3)).map(|_| self.gen_noise()).collect()
+                (0..=self.rnd(3)).map(|_| self.gen_noise()).collect()
             } else {
                 Vec::new()
             };
@@ -285,6 +285,14 @@ impl CursorWorkload {
                                 let drained =
                                     drain(&mut cursor, start, plan.cap, shared, what).await?;
                                 check_kv_page(shared, what, span, start, &drained, &cursor, plan);
+                                check_budget(
+                                    shared,
+                                    what,
+                                    plan,
+                                    drained.items.len(),
+                                    drained.stop,
+                                    &PageReads::plain_leaf(trx),
+                                );
                                 let page = cursor.into_page();
                                 check_page(shared, what, &page, &drained);
                                 (drained, Some(page))
@@ -439,7 +447,7 @@ impl CursorWorkload {
                         Pipeline::Leaf => {
                             scan = ScanState::range(span.begin.clone(), span.end.clone())
                                 .reverse(reverse)
-                                .with_continuation(decoded)
+                                .with_continuation(decoded);
                         }
                         _ => token = decoded,
                     },

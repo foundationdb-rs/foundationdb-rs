@@ -227,7 +227,9 @@ impl<C: ContinuationCodec + ?Sized> ContinuationCodec for &C {
 /// for another layout later.
 ///
 /// Decoding refuses a tree deeper than [`MAX_DEPTH`](Self::MAX_DEPTH) levels,
-/// so a hostile token cannot exhaust the stack.
+/// so a hostile token cannot exhaust the stack, and any token that is not
+/// exactly what [`encode`](ContinuationCodec::encode) writes: a continuation
+/// has one token.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DefaultCodec;
 
@@ -346,7 +348,17 @@ impl ContinuationCodec for DefaultCodec {
             .split_first()
             .ok_or_else(|| ContinuationError::new("empty continuation"))?;
         match version.as_i64() {
-            Some(Self::FORMAT_VERSION) => Self::read(nodes),
+            Some(Self::FORMAT_VERSION) => {
+                let continuation = Self::read(nodes)?;
+                // One token per continuation: the tuple layer also reads
+                // integers that are not minimally encoded, and a token
+                // compared, cached or signed as bytes must be the identity
+                // of its position.
+                if self.encode(&continuation) != token {
+                    return Err(ContinuationError::new("non-canonical continuation"));
+                }
+                Ok(continuation)
+            }
             Some(version) => Err(ContinuationError::new(format!(
                 "unsupported continuation format version {version}"
             ))),

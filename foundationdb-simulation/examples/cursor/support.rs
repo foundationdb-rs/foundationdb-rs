@@ -3,6 +3,7 @@
 //! every page goes through whatever the operation that read it.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,7 @@ use foundationdb::options::StreamingMode;
 use foundationdb::tuple::Subspace;
 use foundationdb::{
     ClientBudget, Database, FdbBindingError, RangeOption, RetryableTransaction, Transaction,
+    UsageSnapshot,
 };
 use futures_util::TryStreamExt;
 
@@ -38,10 +40,10 @@ pub fn merge(into: &mut Stats, from: &Stats) {
 pub fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes.iter().take(48) {
-        out.push_str(&format!("{b:02x}"));
+        let _ = write!(out, "{b:02x}");
     }
     if bytes.len() > 48 {
-        out.push_str(&format!("..({} bytes)", bytes.len()));
+        let _ = write!(out, "..({} bytes)", bytes.len());
     }
     out
 }
@@ -84,7 +86,7 @@ impl Shared {
     pub fn violation(&self, message: String) {
         self.violations
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(message);
     }
 
@@ -93,7 +95,7 @@ impl Shared {
             &mut *self
                 .violations
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
     }
 
@@ -196,7 +198,7 @@ impl Table {
     pub fn new(root: &Subspace, client_id: i32, index: usize, raw_range: bool) -> Self {
         // Table ids are spaced out so that the sentinel right before a table and
         // the one right after the previous table never land inside another one.
-        let subspace = root.subspace(&("table", client_id as i64, (index as i64 + 1) * 10));
+        let subspace = root.subspace(&("table", i64::from(client_id), (index as i64 + 1) * 10));
         let prefix = subspace.bytes().to_vec();
         let (span, sentinels) = if raw_range {
             let mut before = prefix.clone();
@@ -277,7 +279,7 @@ impl Table {
 /// What `amount` a row adds to the ledger of a job: anything that depends on
 /// the value, so that a row accounted with the wrong value shows.
 pub fn amount(value: &[u8]) -> i64 {
-    value.len() as i64 + 1 + value.first().copied().unwrap_or(0) as i64
+    value.len() as i64 + 1 + i64::from(value.first().copied().unwrap_or(0))
 }
 
 /// The limits and options of one page: the per-page swarm knobs.
@@ -591,6 +593,108 @@ pub fn check_kv_page(
     }
 }
 
+/// What a page read, for [`check_budget`].
+#[derive(Clone, Copy, Debug)]
+pub struct PageReads {
+    /// The usage of the attempt when the page stopped. The budget of a page is
+    /// set right before its cursors are built, which starts a new accounting
+    /// generation: the usage is what the cursors of the page read.
+    pub usage: UsageSnapshot,
+    /// How many leaf cursors the page built, `None` when it reads by other
+    /// means too (the generator of a chained cursor).
+    pub leaves: Option<u64>,
+    /// Whether one plain leaf cursor did all the reads of the page.
+    pub plain_leaf: bool,
+}
+
+impl PageReads {
+    /// The reads of a page that one plain leaf cursor did.
+    pub fn plain_leaf(trx: &Transaction) -> Self {
+        Self {
+            usage: trx.attempt_usage(),
+            leaves: Some(1),
+            plain_leaf: true,
+        }
+    }
+
+    /// The reads of a pipeline under `limit_rows(plan.wrap_limit)`.
+    pub fn pipeline(trx: &Transaction, leaves: Option<u64>) -> Self {
+        Self {
+            usage: trx.attempt_usage(),
+            leaves,
+            plain_leaf: false,
+        }
+    }
+}
+
+/// The conservation laws between a page and the budget it ran under. They
+/// compare what the cursors say with what the transaction counted, and so do
+/// not depend on the shape of the pipeline:
+///
+/// * a page never holds more items than the `limit_rows` on top of it, and a
+///   return limit that only this one can reach is reached after exactly that
+///   many items;
+/// * a stop is truthful: the limit it names is set, and the transaction did
+///   read that much. A cursor that stops before its allowance is spent makes
+///   pages of one row and names a limit nobody reached;
+/// * the budget is kept: every leaf may read one row over it (the free
+///   initial pass), nothing more;
+/// * a plain leaf hands out every row it fetched before it stops on the
+///   key-value budget: rows fetched and dropped are read twice.
+pub fn check_budget(
+    shared: &Shared,
+    what: &str,
+    plan: &PagePlan,
+    count: usize,
+    stop: Option<NoNextReason>,
+    reads: &PageReads,
+) {
+    let usage = &reads.usage;
+    let wrap_limit = if reads.plain_leaf { 0 } else { plan.wrap_limit };
+    if wrap_limit != 0 && count > wrap_limit {
+        shared.violation(format!(
+            "{what}: {count} items over limit_rows, plan {plan:?}"
+        ));
+    }
+    if let Some(reason) = stop {
+        let reached = match reason {
+            NoNextReason::ReturnLimitReached => {
+                plan.row_limit != 0 || (wrap_limit != 0 && count == wrap_limit)
+            }
+            NoNextReason::ScanLimitReached => plan
+                .max_kv
+                .is_some_and(|max| usage.keys_values_fetched >= max),
+            NoNextReason::ByteLimitReached => {
+                plan.max_bytes.is_some_and(|max| usage.bytes_read >= max)
+            }
+            NoNextReason::TimeLimitReached => plan.time.is_some(),
+            NoNextReason::SourceExhausted => true,
+        };
+        if !reached {
+            shared.violation(format!(
+                "{what}: stop {reason:?} after {count} items for a limit that is not set or was not reached: {usage:?}, plan {plan:?}"
+            ));
+        }
+    }
+    if let (Some(max), Some(leaves)) = (plan.max_kv, reads.leaves)
+        && usage.keys_values_fetched > max + leaves
+    {
+        shared.violation(format!(
+            "{what}: {} key-values fetched by {leaves} leaves under a budget of {max}, plan {plan:?}",
+            usage.keys_values_fetched
+        ));
+    }
+    if reads.plain_leaf
+        && stop == Some(NoNextReason::ScanLimitReached)
+        && usage.keys_values_fetched != count as u64
+    {
+        shared.violation(format!(
+            "{what}: stopped on the key-value budget with {count} items handed out of {} fetched, plan {plan:?}",
+            usage.keys_values_fetched
+        ));
+    }
+}
+
 /// A [`Page`] must describe what its cursor did.
 pub fn check_page(shared: &Shared, what: &str, page: &Page, drained: &Drained<FdbValue>) {
     if page.items() != drained.items.len()
@@ -639,6 +743,7 @@ pub async fn read_span(
 }
 
 /// What paging a combinator pipeline inside one transaction gave.
+#[allow(clippy::struct_field_names)]
 pub struct Paged {
     /// The items of every page, in order.
     pub paged: Vec<Vec<u8>>,
@@ -710,13 +815,14 @@ where
         if page_no > 0 {
             bump(&mut stats, "resumes");
         }
-        if let Some(reason) = drained.stop
-            && !plan.allows(reason)
-        {
-            env.shared.violation(format!(
-                "{what}: stop {reason:?} for a limit that is not set, plan {plan:?}"
-            ));
-        }
+        check_budget(
+            env.shared,
+            what,
+            plan,
+            drained.items.len(),
+            drained.stop,
+            &PageReads::pipeline(trx, None),
+        );
         if drained.items.is_empty() && !drained.continuation.is_end() {
             bump(&mut stats, "pages_without_item");
             if drained.continuation == continuation {
