@@ -22,6 +22,20 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A scan of a key range that spans several transactions.
 ///
+/// ```text
+/// let mut scan = ScanState::new(&subspace);       // outside the run
+/// loop {
+///     let page = db.run(|trx, _| async {           // may retry: the state
+///         let mut cursor = scan.cursor(&trx)?;     // is only read here
+///         ... read items ...
+///         Ok(cursor.into_page())
+///     }).await?;
+///     scan.advance(page)?;                         // after the commit
+///     if scan.is_exhausted() { break }
+/// }
+/// ```
+///
+///
 /// Declare it outside [`Database::run`](crate::Database::run). Inside the run,
 /// build a cursor from it with [`cursor`](Self::cursor): every attempt starts
 /// from the *committed* continuation, since the closure only borrows the state.
@@ -110,6 +124,7 @@ impl Clone for ScanState {
 
 impl ScanState {
     /// A scan of every key of `subspace`, from the start.
+    #[must_use]
     pub fn new(subspace: &Subspace) -> Self {
         let (begin, end) = subspace.range();
         Self::range(begin, end)
@@ -128,11 +143,19 @@ impl ScanState {
 
     /// A scan of `subspace` resuming from a token persisted with
     /// [`Continuation::to_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// When `token` is not a token of the [`DefaultCodec`](super::DefaultCodec).
     pub fn resume(subspace: &Subspace, token: &[u8]) -> Result<Self, ContinuationError> {
         Ok(Self::new(subspace).with_continuation(Continuation::from_bytes(token)?))
     }
 
     /// A scan of `subspace` resuming from a token written by `codec`.
+    ///
+    /// # Errors
+    ///
+    /// When `codec` cannot decode `token`.
     pub fn resume_with<C: ContinuationCodec>(
         subspace: &Subspace,
         token: &[u8],
@@ -144,6 +167,7 @@ impl ScanState {
     /// Resumes from `continuation`, which must come from a scan of the same
     /// range, in the same direction. Pages of the scan before are foreign to
     /// the result.
+    #[must_use]
     pub fn with_continuation(mut self, continuation: Continuation) -> Self {
         self.continuation = continuation;
         self.id = next_scan_id();
@@ -153,6 +177,7 @@ impl ScanState {
     /// Scans from the end of the range to its beginning. Set it before the
     /// first page, or together with a continuation produced in reverse. Pages
     /// of the scan before are foreign to the result.
+    #[must_use]
     pub fn reverse(mut self, reverse: bool) -> Self {
         self.reverse = reverse;
         self.id = next_scan_id();
@@ -160,22 +185,29 @@ impl ScanState {
     }
 
     /// Whether the scan is in reverse.
+    #[must_use]
     pub fn is_reverse(&self) -> bool {
         self.reverse
     }
 
     /// The committed continuation: where the next page starts.
+    #[must_use]
     pub fn continuation(&self) -> &Continuation {
         &self.continuation
     }
 
     /// `true` once a page reported the range exhausted.
+    #[must_use]
     pub fn is_exhausted(&self) -> bool {
         self.continuation.is_end()
     }
 
     /// A cursor on `trx` starting from the committed continuation, with the
     /// default [`CursorOptions`].
+    ///
+    /// # Errors
+    ///
+    /// When the committed continuation does not belong to the range.
     pub fn cursor<'t>(
         &self,
         trx: &'t Transaction,
@@ -184,6 +216,10 @@ impl ScanState {
     }
 
     /// A cursor on `trx` starting from the committed continuation.
+    ///
+    /// # Errors
+    ///
+    /// When the committed continuation does not belong to the range.
     pub fn cursor_with<'t>(
         &self,
         trx: &'t Transaction,
@@ -232,22 +268,26 @@ pub struct Page {
 
 impl Page {
     /// Where the next page starts.
+    #[must_use]
     pub fn continuation(&self) -> &Continuation {
         &self.end
     }
 
     /// Why the cursor stopped, `None` when the closure stopped reading before
     /// the cursor did.
+    #[must_use]
     pub fn reason(&self) -> Option<NoNextReason> {
         self.reason
     }
 
     /// How many items the cursor handed out.
+    #[must_use]
     pub fn items(&self) -> usize {
         self.items
     }
 
     /// `true` when the page reached the end of the range.
+    #[must_use]
     pub fn is_exhausted(&self) -> bool {
         self.end.is_end()
     }

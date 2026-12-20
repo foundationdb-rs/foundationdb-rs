@@ -13,6 +13,7 @@ pub mod api;
 #[deny(missing_docs)]
 pub mod budget;
 #[deny(missing_docs)]
+#[warn(clippy::pedantic)]
 pub mod cursor;
 mod database;
 pub mod directory;

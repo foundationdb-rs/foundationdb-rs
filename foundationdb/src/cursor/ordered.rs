@@ -13,7 +13,7 @@
 //! last item *consumed* from that child: an item a child fetched but that was
 //! not handed out yet is fetched again on resume.
 
-use super::{Continuation, Cursor, CursorResult, NoNextReason};
+use super::{Continuation, Cursor, CursorResult, NoNextReason, Stopped};
 use crate::FdbBindingError;
 use std::cmp::Ordering;
 
@@ -108,6 +108,14 @@ fn nest_children<C: Cursor>(children: &[Child<C>]) -> Continuation {
 /// The ordered union of several cursors, without duplicates: items with equal
 /// comparison keys are returned once (the item of the first child).
 ///
+/// ```text
+/// child 0:  1     3     5
+/// child 1:     2  3        6
+/// out:      1  2  3     5  6        3 comes once, from child 0
+/// continuation: Nested[ last consumed of child 0, last consumed of child 1 ]
+/// ```
+///
+///
 /// It stops when every child is exhausted, or as soon as a child that is not
 /// exhausted stops: without its next item the order cannot be kept. The
 /// reason is then the strongest reason among the stopped children.
@@ -119,7 +127,7 @@ fn nest_children<C: Cursor>(children: &[Child<C>]) -> Continuation {
 pub struct Union<C: Cursor, F> {
     children: Vec<Child<C>>,
     key: F,
-    stopped: Option<(NoNextReason, Continuation)>,
+    stopped: Stopped,
 }
 
 impl<C, F, K> Union<C, F>
@@ -131,6 +139,10 @@ where
     /// Builds the union of `count` children resuming at `continuation`;
     /// `make(index, continuation)` builds child `index` from its own
     /// continuation.
+    ///
+    /// # Errors
+    ///
+    /// When `continuation` is not one of this cursor, or a builder fails.
     pub fn new(
         continuation: &Continuation,
         count: usize,
@@ -140,7 +152,7 @@ where
         Ok(Self {
             children: build_children(continuation, count, make)?,
             key,
-            stopped: None,
+            stopped: Stopped::default(),
         })
     }
 }
@@ -155,8 +167,8 @@ where
     type Item = C::Item;
 
     async fn next(&mut self) -> Result<CursorResult<C::Item>, FdbBindingError> {
-        if let Some((reason, continuation)) = &self.stopped {
-            return Ok(CursorResult::stop(*reason, continuation.clone()));
+        if let Some(stop) = self.stopped.replay() {
+            return Ok(stop);
         }
         for child in &mut self.children {
             child.fill().await?;
@@ -176,13 +188,7 @@ where
             .iter()
             .all(|child| child.stop_reason() == Some(NoNextReason::SourceExhausted));
         if let Some(reason) = strongest.or(all_exhausted.then_some(NoNextReason::SourceExhausted)) {
-            let continuation = if reason.is_source_exhausted() {
-                Continuation::End
-            } else {
-                nest_children(&self.children)
-            };
-            self.stopped = Some((reason, continuation.clone()));
-            return Ok(CursorResult::stop(reason, continuation));
+            return Ok(self.stopped.stop(reason, nest_children(&self.children)));
         }
 
         // Every child has an item or is exhausted: take the smallest key,
@@ -214,12 +220,20 @@ where
 /// The ordered intersection of several cursors: the items whose comparison key
 /// every child returns (the item of the first child).
 ///
+/// ```text
+/// child 0:  1  2  3     5     7
+/// child 1:     2     4  5  6  7
+/// out:         2        5     7     the others are skipped
+/// continuation: Nested[ last consumed of child 0, last consumed of child 1 ]
+/// ```
+///
+///
 /// It is exhausted as soon as one child is exhausted: nothing more can match.
 /// Otherwise it stops when a child stops, with the reason of that child.
 pub struct Intersection<C: Cursor, F> {
     children: Vec<Child<C>>,
     key: F,
-    stopped: Option<(NoNextReason, Continuation)>,
+    stopped: Stopped,
 }
 
 impl<C, F, K> Intersection<C, F>
@@ -231,18 +245,20 @@ where
     /// Builds the intersection of `count` children resuming at `continuation`;
     /// `make(index, continuation)` builds child `index` from its own
     /// continuation.
+    ///
+    /// # Errors
+    ///
+    /// When `continuation` is not one of this cursor, or a builder fails.
     pub fn new(
         continuation: &Continuation,
         count: usize,
         make: impl FnMut(usize, &Continuation) -> Result<C, FdbBindingError>,
         key: F,
     ) -> Result<Self, FdbBindingError> {
-        let stopped = (continuation.is_end() || count == 0)
-            .then_some((NoNextReason::SourceExhausted, Continuation::End));
         Ok(Self {
             children: build_children(continuation, count, make)?,
             key,
-            stopped,
+            stopped: Stopped::exhausted_if(continuation.is_end() || count == 0),
         })
     }
 }
@@ -257,8 +273,8 @@ where
     type Item = C::Item;
 
     async fn next(&mut self) -> Result<CursorResult<C::Item>, FdbBindingError> {
-        if let Some((reason, continuation)) = &self.stopped {
-            return Ok(CursorResult::stop(*reason, continuation.clone()));
+        if let Some(stop) = self.stopped.replay() {
+            return Ok(stop);
         }
         loop {
             for child in &mut self.children {
@@ -270,18 +286,15 @@ where
                 .filter_map(Child::stop_reason)
                 .collect();
             if !reasons.is_empty() {
-                let (reason, continuation) =
-                    if reasons.iter().any(|reason| reason.is_source_exhausted()) {
-                        (NoNextReason::SourceExhausted, Continuation::End)
-                    } else {
-                        let reason = reasons
-                            .into_iter()
-                            .min_by_key(|reason| reason.strength())
-                            .expect("not empty");
-                        (reason, nest_children(&self.children))
-                    };
-                self.stopped = Some((reason, continuation.clone()));
-                return Ok(CursorResult::stop(reason, continuation));
+                let reason = if reasons.iter().any(|reason| reason.is_source_exhausted()) {
+                    NoNextReason::SourceExhausted
+                } else {
+                    reasons
+                        .into_iter()
+                        .min_by_key(|reason| reason.strength())
+                        .expect("not empty")
+                };
+                return Ok(self.stopped.stop(reason, nest_children(&self.children)));
             }
 
             let key = &self.key;

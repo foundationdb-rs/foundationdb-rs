@@ -10,7 +10,7 @@
 use foundationdb_tuple::Subspace;
 
 use super::scan::Page;
-use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason};
+use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, Stopped};
 use crate::future::{FdbValue, FdbValuesIter};
 use crate::options::StreamingMode;
 use crate::{BudgetExceeded, BudgetKind, FdbBindingError, KeySelector, RangeOption, Transaction};
@@ -40,6 +40,7 @@ impl Default for CursorOptions {
 
 impl CursorOptions {
     /// Snapshot reads (no read conflict ranges). Default `false`.
+    #[must_use]
     pub fn snapshot(mut self, snapshot: bool) -> Self {
         self.snapshot = snapshot;
         self
@@ -49,6 +50,7 @@ impl CursorOptions {
     /// [`StreamingMode::Iterator`]. [`StreamingMode::Exact`] reads exactly
     /// what the row limit or the key budget leaves; without either, it reads
     /// as [`StreamingMode::WantAll`].
+    #[must_use]
     pub fn mode(mut self, mode: StreamingMode) -> Self {
         self.mode = mode;
         self
@@ -56,6 +58,7 @@ impl CursorOptions {
 
     /// Stop with [`ReturnLimitReached`](NoNextReason::ReturnLimitReached) after
     /// this many items, `0` (the default) meaning unlimited.
+    #[must_use]
     pub fn row_limit(mut self, row_limit: usize) -> Self {
         self.row_limit = row_limit;
         self
@@ -64,6 +67,7 @@ impl CursorOptions {
     /// A soft cap on the bytes of each batch, `0` (the default) letting the
     /// streaming mode decide. The cursor lowers it further to what is left of
     /// the [`max_bytes_read`](crate::ClientBudget::max_bytes_read) budget.
+    #[must_use]
     pub fn target_bytes(mut self, target_bytes: usize) -> Self {
         self.target_bytes = target_bytes;
         self
@@ -72,6 +76,7 @@ impl CursorOptions {
     /// Fail with [`FdbBindingError::ClientBudgetExceeded`] instead of stopping
     /// when an out-of-band limit is reached (`failOnScanLimitReached` in the
     /// Record Layer). Default `false`.
+    #[must_use]
     pub fn fail_on_limit(mut self, fail: bool) -> Self {
         self.fail_on_limit = fail;
         self
@@ -91,6 +96,7 @@ pub struct KeyValueCursorBuilder {
 
 impl KeyValueCursorBuilder {
     /// Resumes from `continuation`. Default [`Continuation::Start`].
+    #[must_use]
     pub fn continuation(mut self, continuation: Continuation) -> Self {
         self.continuation = continuation;
         self
@@ -99,42 +105,49 @@ impl KeyValueCursorBuilder {
     /// Scans from the end of the range to its beginning. Default `false`.
     ///
     /// A continuation is only valid for the direction it was produced in.
+    #[must_use]
     pub fn reverse(mut self, reverse: bool) -> Self {
         self.reverse = reverse;
         self
     }
 
     /// Replaces every per-cursor option.
+    #[must_use]
     pub fn options(mut self, options: CursorOptions) -> Self {
         self.options = options;
         self
     }
 
     /// See [`CursorOptions::snapshot`].
+    #[must_use]
     pub fn snapshot(mut self, snapshot: bool) -> Self {
         self.options = self.options.snapshot(snapshot);
         self
     }
 
     /// See [`CursorOptions::mode`].
+    #[must_use]
     pub fn mode(mut self, mode: StreamingMode) -> Self {
         self.options = self.options.mode(mode);
         self
     }
 
     /// See [`CursorOptions::row_limit`].
+    #[must_use]
     pub fn row_limit(mut self, row_limit: usize) -> Self {
         self.options = self.options.row_limit(row_limit);
         self
     }
 
     /// See [`CursorOptions::target_bytes`].
+    #[must_use]
     pub fn target_bytes(mut self, target_bytes: usize) -> Self {
         self.options = self.options.target_bytes(target_bytes);
         self
     }
 
     /// See [`CursorOptions::fail_on_limit`].
+    #[must_use]
     pub fn fail_on_limit(mut self, fail: bool) -> Self {
         self.options = self.options.fail_on_limit(fail);
         self
@@ -197,7 +210,7 @@ impl KeyValueCursorBuilder {
             returned: 0,
             start: self.continuation.clone(),
             last: self.continuation,
-            stopped: None,
+            stopped: Stopped::default(),
             scan_id: self.scan_id,
         })
     }
@@ -213,6 +226,18 @@ fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
 /// bounds share removed. On resume the prefix is put back and the bound
 /// becomes exclusive: the low bound going forward, the high bound in reverse.
 ///
+/// ```text
+/// range  [ prefix/a , prefix/z )          shared prefix "prefix/" is stripped
+/// keys      prefix/b   prefix/c   prefix/f   prefix/k
+/// items     b          c          f  <- stop (budget), continuation At("f")
+/// resume                             ( f ...        exclusive: starts at k
+///
+/// reverse: the same keys from the end, resume bound is the high one:
+/// items     k          f  <- stop, continuation At("f")
+/// resume       ... f )                    exclusive: continues with c
+/// ```
+///
+///
 /// # Limits
 ///
 /// * [`row_limit`](CursorOptions::row_limit): in-band, stops with
@@ -223,6 +248,14 @@ fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
 ///   caps the size of each batch to what is left of the byte and key-value
 ///   allowances. Usage is recorded when a batch resolves, so a time stop can
 ///   still overshoot by one batch.
+///
+/// ```text
+/// max_keys_values_fetched = 2, several cursors on one transaction:
+/// cursor A:  a1 (free)  a2       | ScanLimitReached
+/// cursor B:  b1 (free)           | ScanLimitReached   every cursor still
+///                                                     returns its first item
+/// ```
+///
 ///
 /// ```no_run
 /// # use foundationdb::*;
@@ -273,7 +306,7 @@ pub struct KeyValueCursor<'t> {
     start: Continuation,
     /// The continuation of the last item handed out, `start` before any.
     last: Continuation,
-    stopped: Option<(NoNextReason, Continuation)>,
+    stopped: Stopped,
     scan_id: Option<u64>,
 }
 
@@ -291,6 +324,7 @@ impl std::fmt::Debug for KeyValueCursor<'_> {
 
 impl KeyValueCursor<'static> {
     /// A builder scanning every key of `subspace`.
+    #[must_use]
     pub fn builder(subspace: &Subspace) -> KeyValueCursorBuilder {
         let (begin, end) = subspace.range();
         Self::builder_range(begin, end)
@@ -312,23 +346,27 @@ impl KeyValueCursor<'static> {
     }
 }
 
-impl<'t> KeyValueCursor<'t> {
+impl KeyValueCursor<'_> {
     /// The continuation of the last item handed out, or the starting one
     /// before any. Once the cursor stopped, the continuation of the stop.
+    #[must_use]
     pub fn continuation(&self) -> &Continuation {
-        match &self.stopped {
-            Some((_, continuation)) => continuation,
-            None => &self.last,
-        }
+        self.stopped.continuation().unwrap_or(&self.last)
     }
 
     /// Why the cursor stopped, `None` while it may still return items.
+    #[must_use]
     pub fn stop_reason(&self) -> Option<NoNextReason> {
-        self.stopped.as_ref().map(|(reason, _)| *reason)
+        self.stopped.reason()
     }
 
     /// The next item, `None` once the cursor stopped. The reason is then in
     /// [`stop_reason`](Self::stop_reason), and in the [`Page`].
+    ///
+    /// # Errors
+    ///
+    /// When a read fails, or when `fail_on_limit` is set and a budget stops
+    /// the cursor.
     pub async fn try_next(&mut self) -> Result<Option<FdbValue>, FdbBindingError> {
         match self.next().await? {
             CursorResult::Next { value, .. } => Ok(Some(value)),
@@ -356,14 +394,8 @@ impl<'t> KeyValueCursor<'t> {
     }
 
     fn halt(&mut self, reason: NoNextReason) -> CursorResult<FdbValue> {
-        let continuation = if reason.is_source_exhausted() {
-            Continuation::End
-        } else {
-            self.last.clone()
-        };
         self.batch = None;
-        self.stopped = Some((reason, continuation.clone()));
-        CursorResult::stop(reason, continuation)
+        self.stopped.stop(reason, self.last.clone())
     }
 
     fn out_of_band(
@@ -377,8 +409,8 @@ impl<'t> KeyValueCursor<'t> {
     }
 
     async fn next_impl(&mut self) -> Result<CursorResult<FdbValue>, FdbBindingError> {
-        if let Some((reason, continuation)) = &self.stopped {
-            return Ok(CursorResult::stop(*reason, continuation.clone()));
+        if let Some(stop) = self.stopped.replay() {
+            return Ok(stop);
         }
         loop {
             let row_limit = self.options.row_limit;
@@ -421,7 +453,9 @@ impl<'t> KeyValueCursor<'t> {
                         limit: max,
                     });
                 }
-                let left = (max.saturating_sub(used) as usize).max(1);
+                let left = usize::try_from(max.saturating_sub(used))
+                    .unwrap_or(usize::MAX)
+                    .max(1);
                 limit = if limit == 0 { left } else { limit.min(left) };
             }
             if let Some((used, max)) = allowance.bytes_read {
@@ -432,7 +466,9 @@ impl<'t> KeyValueCursor<'t> {
                         limit: max,
                     });
                 }
-                let left = (max.saturating_sub(used) as usize).max(1);
+                let left = usize::try_from(max.saturating_sub(used))
+                    .unwrap_or(usize::MAX)
+                    .max(1);
                 target_bytes = if target_bytes == 0 {
                     left
                 } else {

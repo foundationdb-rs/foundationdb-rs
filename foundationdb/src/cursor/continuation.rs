@@ -74,16 +74,19 @@ impl fmt::Debug for Continuation {
 
 impl Continuation {
     /// `true` for [`Continuation::End`].
+    #[must_use]
     pub fn is_end(&self) -> bool {
         matches!(self, Continuation::End)
     }
 
     /// `true` for [`Continuation::Start`].
+    #[must_use]
     pub fn is_start(&self) -> bool {
         matches!(self, Continuation::Start)
     }
 
     /// The key position of an [`At`](Self::At), `None` otherwise.
+    #[must_use]
     pub fn position(&self) -> Option<&[u8]> {
         match self {
             Continuation::At(bytes) => Some(bytes),
@@ -92,12 +95,17 @@ impl Continuation {
     }
 
     /// Encodes with the [`DefaultCodec`].
+    #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         DefaultCodec.encode(self)
     }
 
     /// Decodes bytes written by [`to_bytes`](Self::to_bytes), with the
     /// [`DefaultCodec`].
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are not a token of the [`DefaultCodec`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ContinuationError> {
         DefaultCodec.decode(bytes)
     }
@@ -105,6 +113,16 @@ impl Continuation {
     /// The continuation of a combinator from those of its children.
     pub(crate) fn nest(children: &[&Continuation]) -> Continuation {
         Continuation::Nested(children.iter().map(|c| (*c).clone()).collect())
+    }
+
+    /// The `N` children continuations of a combinator continuation.
+    pub(crate) fn unnest_array<const N: usize>(
+        &self,
+    ) -> Result<[Continuation; N], ContinuationError> {
+        let children = self.unnest(N)?;
+        Ok(children
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("unnest returns the expected count")))
     }
 
     /// The `expected` children continuations of a combinator continuation.
@@ -177,6 +195,10 @@ pub trait ContinuationCodec {
     fn encode(&self, continuation: &Continuation) -> Vec<u8>;
 
     /// Decodes a token written by [`encode`](Self::encode).
+    ///
+    /// # Errors
+    ///
+    /// When `token` was not written by this codec, or was altered.
     fn decode(&self, token: &[u8]) -> Result<Continuation, Self::Error>;
 }
 
@@ -233,7 +255,9 @@ impl DefaultCodec {
                 }
                 Continuation::Nested(children) => {
                     out.push(Element::Int(Self::TAG_NESTED));
-                    out.push(Element::Int(children.len() as i64));
+                    out.push(Element::Int(
+                        i64::try_from(children.len()).unwrap_or(i64::MAX),
+                    ));
                     todo.extend(children.iter().rev());
                 }
             }
@@ -461,13 +485,19 @@ mod tests {
                 Continuation::End => out.push(b'E'),
                 Continuation::At(k) => {
                     out.push(b'A');
-                    out.extend((k.len() as u32).to_be_bytes());
+                    out.extend(u32::try_from(k.len()).expect("short key").to_be_bytes());
                     out.extend(k);
                 }
                 Continuation::Nested(children) => {
                     out.push(b'N');
-                    out.extend((children.len() as u32).to_be_bytes());
-                    children.iter().for_each(|child| Self::write(child, out));
+                    out.extend(
+                        u32::try_from(children.len())
+                            .expect("few children")
+                            .to_be_bytes(),
+                    );
+                    for child in children {
+                        Self::write(child, out);
+                    }
                 }
             }
         }

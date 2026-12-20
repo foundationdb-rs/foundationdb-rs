@@ -10,7 +10,7 @@
 //! <div class="warning">
 //!
 //! **Draft** (issue #614). This is a port of the key-value part of the
-//! FoundationDB Record Layer `RecordCursor`. The API and the continuation
+//! `FoundationDB` Record Layer `RecordCursor`. The API and the continuation
 //! format are not stable yet.
 //!
 //! </div>
@@ -31,14 +31,42 @@
 //!    [`Intersection`]) and [`Chained`] (skip scans): they thread the
 //!    continuation of their children, so a filtered, mapped or merged scan is
 //!    still resumable.
-//!
-//! A [`Continuation`] is a structured value; how it becomes a token is up to a
-//! [`ContinuationCodec`], [`DefaultCodec`] unless you bring your own.
 //! 3. [`ScanState`]: a scan that spans several transactions, with the loop in
 //!    your code. The state lives outside [`Database::run`](crate::Database::run),
 //!    the closure builds a cursor from it, returns a [`Page`], and the page is
 //!    applied with [`ScanState::advance`] once the run (and so the commit)
 //!    succeeded.
+//!
+//! A [`Continuation`] is a structured value; how it becomes a token is up to a
+//! [`ContinuationCodec`], [`DefaultCodec`] unless you bring your own.
+//!
+//! Cursors nest like iterator adapters. Only the leaves read the database;
+//! every node hands out items with a continuation that nests those of its
+//! children, so the whole tree resumes from one token:
+//!
+//! ```text
+//!                 FlatMap                 continuation:
+//!                /       \                 Nested[ outer position,
+//!            Union      KeyValueCursor             inner positions ]
+//!           /     \     (built per outer item)
+//!   KeyValueCursor  Filter                 Union: Nested[ child 0, child 1 ]
+//!   (index A)       |                      leaf:  At(last key returned)
+//!            KeyValueCursor
+//!            (index B)
+//! ```
+//!
+//! A scan over several transactions, one page each:
+//!
+//! ```text
+//!   token = Start
+//!   +--------- transaction 1 ---------+   +--------- transaction 2 ---------+
+//!   | build the cursor from the token |   | build the cursor from the token |
+//!   | read items until it stops       |-->| read items until it stops       |--> ...
+//!   |   (budget, row limit, ...)      |   |                                 |
+//!   | token = its continuation        |   | token = its continuation        |
+//!   +---------------------------------+   +---------------------------------+
+//!   until a stop with SourceExhausted (continuation End)
+//! ```
 //!
 //! # Stop reasons
 //!
@@ -47,6 +75,14 @@
 //! depend on the data and the query. The others are *out-of-band*: they depend
 //! on the environment (how fast the cluster answered, how big the values were)
 //! and mean "there may be more, resume from the continuation".
+//!
+//! ```text
+//!   SourceExhausted     nothing left             in-band      continuation End
+//!   ReturnLimitReached  row limit reached        in-band      resume from it
+//!   TimeLimitReached    \
+//!   ScanLimitReached     > ClientBudget spent    out-of-band  resume from it
+//!   ByteLimitReached    /
+//! ```
 //!
 //! Out-of-band limits come from the [`ClientBudget`](crate::ClientBudget) of the
 //! transaction. Since usage is accounted per attempt, every cursor on the same
@@ -96,12 +132,14 @@ pub enum NoNextReason {
 
 impl NoNextReason {
     /// `true` for [`SourceExhausted`](Self::SourceExhausted).
+    #[must_use]
     pub fn is_source_exhausted(self) -> bool {
         self == NoNextReason::SourceExhausted
     }
 
     /// `true` for the reasons that depend on the environment rather than on the
     /// data: time, scan and byte limits.
+    #[must_use]
     pub fn is_out_of_band(self) -> bool {
         matches!(
             self,
@@ -133,6 +171,48 @@ pub(crate) fn reason_of(kind: BudgetKind) -> NoNextReason {
     }
 }
 
+/// The stop of a cursor, which sticks: once set, every later call returns it.
+#[derive(Debug, Default)]
+pub(crate) struct Stopped(Option<(NoNextReason, Continuation)>);
+
+impl Stopped {
+    /// Already stopped as exhausted, when resuming from [`Continuation::End`].
+    pub(crate) fn exhausted_if(end: bool) -> Self {
+        Self(end.then_some((NoNextReason::SourceExhausted, Continuation::End)))
+    }
+
+    /// The stop to return again, if the cursor stopped.
+    pub(crate) fn replay<T>(&self) -> Option<CursorResult<T>> {
+        self.0
+            .as_ref()
+            .map(|(reason, continuation)| CursorResult::stop(*reason, continuation.clone()))
+    }
+
+    /// Records the stop and returns it. An exhausted stop carries
+    /// [`Continuation::End`] whatever `continuation` is.
+    pub(crate) fn stop<T>(
+        &mut self,
+        reason: NoNextReason,
+        continuation: Continuation,
+    ) -> CursorResult<T> {
+        let continuation = if reason.is_source_exhausted() {
+            Continuation::End
+        } else {
+            continuation
+        };
+        self.0 = Some((reason, continuation.clone()));
+        CursorResult::stop(reason, continuation)
+    }
+
+    pub(crate) fn reason(&self) -> Option<NoNextReason> {
+        self.0.as_ref().map(|(reason, _)| *reason)
+    }
+
+    pub(crate) fn continuation(&self) -> Option<&Continuation> {
+        self.0.as_ref().map(|(_, continuation)| continuation)
+    }
+}
+
 /// What a [`Cursor`] returns: an item, or the reason it stopped. Either way
 /// with the continuation that resumes right after.
 ///
@@ -160,6 +240,7 @@ pub enum CursorResult<T> {
 
 impl<T> CursorResult<T> {
     /// A stop because the source is exhausted.
+    #[must_use]
     pub fn exhausted() -> Self {
         CursorResult::Stop {
             reason: NoNextReason::SourceExhausted,
@@ -175,6 +256,7 @@ impl<T> CursorResult<T> {
     /// [`SourceExhausted`](NoNextReason::SourceExhausted) and `continuation` is
     /// not [`End`](Continuation::End), or the other way around. In release
     /// builds the exhausted reason forces [`End`](Continuation::End).
+    #[must_use]
     pub fn stop(reason: NoNextReason, continuation: Continuation) -> Self {
         debug_assert_eq!(
             reason.is_source_exhausted(),
@@ -262,6 +344,13 @@ pub trait CursorExt: Cursor + Sized {
     /// The continuation still moves past the items that are filtered out, and
     /// an out-of-band stop can come before any item passed: check the reason,
     /// not only whether items came out.
+    ///
+    /// ```text
+    /// inner:  k1    k2    k3    k4  | budget stop
+    /// keep?:  no    yes   no    no  |
+    /// out:          k2              | stop, continuation At(k4)
+    /// ```
+    ///
     fn filter<F>(self, predicate: F) -> Filter<Self, F>
     where
         F: FnMut(&Self::Item) -> bool,
@@ -272,6 +361,13 @@ pub trait CursorExt: Cursor + Sized {
     /// Maps items while `f` returns `Some`, then stops as
     /// [`SourceExhausted`](NoNextReason::SourceExhausted): the logical end of
     /// the scan was found.
+    ///
+    /// ```text
+    /// inner:  k1    k2    k3    k4 ...
+    /// f:      Some  Some  None
+    /// out:    v1    v2    | SourceExhausted (continuation End)
+    /// ```
+    ///
     fn map_while<U, F>(self, f: F) -> MapWhile<Self, F>
     where
         F: FnMut(Self::Item) -> Option<U>,
@@ -284,6 +380,13 @@ pub trait CursorExt: Cursor + Sized {
     ///
     /// The limit is not part of the continuation: when resuming, choose the
     /// limit of the new page again.
+    ///
+    /// ```text
+    /// limit_rows(2):
+    /// inner:  k1  k2  k3 ...
+    /// out:    k1  k2  | ReturnLimitReached, continuation At(k2)
+    /// ```
+    ///
     fn limit_rows(self, limit: usize) -> LimitRows<Self> {
         LimitRows::new(self, limit)
     }

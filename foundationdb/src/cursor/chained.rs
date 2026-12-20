@@ -9,11 +9,24 @@
 
 use std::future::Future;
 
-use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, reason_of};
+use super::{
+    Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, Stopped, reason_of,
+};
 use crate::{FdbBindingError, Transaction};
 
 /// A cursor whose next item is computed from the previous one (`ChainedCursor`
 /// in the Record Layer).
+///
+/// ```text
+/// skip scan of the distinct cities of an index (city, user):
+/// index:  (lyon,1) (lyon,7) (nice,2) (paris,3) (paris,4) (paris,9)
+/// step 1: first key                    -> lyon
+/// step 2: first key after (lyon, ...)  -> nice
+/// step 3: first key after (nice, ...)  -> paris
+/// step 4: first key after (paris, ...) -> none: SourceExhausted
+/// one small read per city; continuation At(encode(last city))
+/// ```
+///
 ///
 /// The typical use is a skip scan: listing the distinct values of the first
 /// element of an index by reading, at each step, the first key after every
@@ -34,7 +47,7 @@ pub struct Chained<'t, T, G, E> {
     encode: E,
     last: Option<T>,
     steps: usize,
-    stopped: Option<(NoNextReason, Continuation)>,
+    stopped: Stopped,
 }
 
 impl<'t, T, G, E, Fut> Chained<'t, T, G, E>
@@ -57,13 +70,9 @@ where
         encode: E,
         generator: G,
     ) -> Result<Self, FdbBindingError> {
-        let (last, stopped) = match continuation {
-            Continuation::Start => (None, None),
-            Continuation::End => (
-                None,
-                Some((NoNextReason::SourceExhausted, Continuation::End)),
-            ),
-            Continuation::At(position) => (Some(decode(position)?), None),
+        let last = match continuation {
+            Continuation::Start | Continuation::End => None,
+            Continuation::At(position) => Some(decode(position)?),
             Continuation::Nested(_) => {
                 return Err(ContinuationError::new(
                     "expected a key position, found a nested continuation",
@@ -77,18 +86,16 @@ where
             encode,
             last,
             steps: 0,
-            stopped,
+            stopped: Stopped::exhausted_if(continuation.is_end()),
         })
     }
 
     fn halt(&mut self, reason: NoNextReason) -> CursorResult<T> {
-        let continuation = match (&self.last, reason) {
-            (_, NoNextReason::SourceExhausted) => Continuation::End,
-            (Some(last), _) => Continuation::At((self.encode)(last)),
-            (None, _) => Continuation::Start,
+        let continuation = match &self.last {
+            Some(last) => Continuation::At((self.encode)(last)),
+            None => Continuation::Start,
         };
-        self.stopped = Some((reason, continuation.clone()));
-        CursorResult::stop(reason, continuation)
+        self.stopped.stop(reason, continuation)
     }
 }
 
@@ -102,8 +109,8 @@ where
     type Item = T;
 
     async fn next(&mut self) -> Result<CursorResult<T>, FdbBindingError> {
-        if let Some((reason, continuation)) = &self.stopped {
-            return Ok(CursorResult::stop(*reason, continuation.clone()));
+        if let Some(stop) = self.stopped.replay() {
+            return Ok(stop);
         }
         if self.steps > 0 {
             if let Err(exceeded) = self.trx.check_client_budget_ref() {

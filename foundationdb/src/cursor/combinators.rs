@@ -7,7 +7,7 @@
 
 //! Combinators that thread continuations.
 
-use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason};
+use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, Stopped};
 use crate::FdbBindingError;
 
 /// See [`CursorExt::map`](super::CursorExt::map).
@@ -59,7 +59,7 @@ where
     async fn next(&mut self) -> Result<CursorResult<C::Item>, FdbBindingError> {
         loop {
             match self.inner.next().await? {
-                CursorResult::Next { value, .. } if !(self.predicate)(&value) => continue,
+                CursorResult::Next { value, .. } if !(self.predicate)(&value) => {}
                 result => return Ok(result),
             }
         }
@@ -99,17 +99,18 @@ where
             CursorResult::Next {
                 value,
                 continuation,
-            } => match (self.f)(value) {
-                Some(value) => Ok(CursorResult::Next {
-                    value,
-                    continuation,
-                }),
-                None => {
+            } => {
+                if let Some(value) = (self.f)(value) {
+                    Ok(CursorResult::Next {
+                        value,
+                        continuation,
+                    })
+                } else {
                     self.done = true;
                     Ok(CursorResult::exhausted())
                 }
-            },
-            stop => Ok(stop.map(|_| unreachable!())),
+            }
+            stop @ CursorResult::Stop { .. } => Ok(stop.map(|_| unreachable!())),
         }
     }
 }
@@ -153,7 +154,10 @@ where
         let result = self.inner.next().await?;
         if let CursorResult::Next { continuation, .. } = &result {
             self.returned += 1;
-            self.last = Some(continuation.clone());
+            // Only the continuation of the last item is needed.
+            if self.limit != 0 && self.returned >= self.limit {
+                self.last = Some(continuation.clone());
+            }
         }
         Ok(result)
     }
@@ -166,6 +170,13 @@ where
 /// skipping where it stopped. The continuation nests the position of the inner
 /// cursor and the count left to skip. The Record Layer drops the count when a
 /// skip is interrupted, which loses it.
+///
+/// ```text
+/// skip(3), with a budget stop in the middle of the skip:
+/// page 1  inner: k1 k2 | stop      out: (nothing)  continuation Nested[At(k2), 1 left]
+/// page 2  inner: k3 k4 k5 ...      out: k4 k5 ...  (k3 was the last one to skip)
+/// ```
+///
 #[derive(Debug)]
 pub struct Skip<C> {
     inner: C,
@@ -176,6 +187,10 @@ impl<C: Cursor> Skip<C> {
     /// Builds the cursor resuming at `continuation`, skipping `count` items
     /// on a new scan ([`Continuation::Start`]); `make` builds the inner
     /// cursor from its own continuation.
+    ///
+    /// # Errors
+    ///
+    /// When `continuation` is not one of this cursor, or a builder fails.
     pub fn new(
         continuation: &Continuation,
         count: u64,
@@ -185,8 +200,7 @@ impl<C: Cursor> Skip<C> {
             Continuation::Start => (Continuation::Start, count),
             Continuation::End => (Continuation::End, 0),
             nested => {
-                let [inner, remaining] = <[Continuation; 2]>::try_from(nested.unnest(2)?)
-                    .expect("unnest returns the expected count");
+                let [inner, remaining] = nested.unnest_array::<2>()?;
                 let remaining = remaining
                     .position()
                     .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
@@ -263,6 +277,18 @@ where
 ///
 /// An inner cursor that stops out-of-band stops the whole cursor: they usually
 /// share the transaction budget.
+///
+/// ```text
+/// outer:   p1 ------------- p2 ------------- p3
+/// inner:   p1/a p1/b p1/c   p2/a p2/b        (none)
+/// out:     p1/a p1/b p1/c   p2/a p2/b
+///                                ^ stop here: continuation
+///                                  Nested[ outer before p2,
+///                                          [ (identity p2, At(p2/b)) ] ]
+/// resume:  outer from before p2, p2 is recognized by its identity and its
+///          inner cursor resumes after p2/b
+/// ```
+///
 pub struct FlatMap<O: Cursor, I, F, D> {
     outer: O,
     make_inner: F,
@@ -275,7 +301,7 @@ pub struct FlatMap<O: Cursor, I, F, D> {
     outer_after: Continuation,
     /// Inner positions waiting for their outer item, by identity.
     pending: Vec<(Vec<u8>, Continuation)>,
-    stopped: Option<(NoNextReason, Continuation)>,
+    stopped: Stopped,
 }
 
 impl<O, I, F, D> FlatMap<O, I, F, D>
@@ -290,21 +316,23 @@ where
     /// `identity` names an outer item; `make_inner` builds the inner cursor
     /// of an outer item, from the inner continuation to resume at
     /// ([`Continuation::Start`] for a new item).
+    ///
+    /// # Errors
+    ///
+    /// When `continuation` is not one of this cursor, or a builder fails.
     pub fn new(
         continuation: &Continuation,
         make_outer: impl FnOnce(&Continuation) -> Result<O, FdbBindingError>,
         identity: D,
         make_inner: F,
     ) -> Result<Self, FdbBindingError> {
-        let [outer_before, positions] = <[Continuation; 2]>::try_from(continuation.unnest(2)?)
-            .expect("unnest returns the expected count");
+        let [outer_before, positions] = continuation.unnest_array::<2>()?;
         let pending = match positions {
             Continuation::Start | Continuation::End => Vec::new(),
             Continuation::Nested(entries) => entries
                 .iter()
                 .map(|entry| {
-                    let [identity, inner] = <[Continuation; 2]>::try_from(entry.unnest(2)?)
-                        .expect("unnest returns the expected count");
+                    let [identity, inner] = entry.unnest_array::<2>()?;
                     match identity {
                         Continuation::At(identity) => Ok((identity, inner)),
                         _ => Err(ContinuationError::new("malformed outer item identity")),
@@ -315,9 +343,6 @@ where
                 return Err(ContinuationError::new("malformed inner positions").into());
             }
         };
-        let stopped = continuation
-            .is_end()
-            .then_some((NoNextReason::SourceExhausted, Continuation::End));
         Ok(Self {
             outer: make_outer(&outer_before)?,
             make_inner,
@@ -326,7 +351,7 @@ where
             outer_after: outer_before.clone(),
             outer_before,
             pending,
-            stopped,
+            stopped: Stopped::exhausted_if(continuation.is_end()),
         })
     }
 }
@@ -359,13 +384,7 @@ impl<O: Cursor, I, F, D> FlatMap<O, I, F, D> {
     where
         I: Cursor,
     {
-        let continuation = if reason.is_source_exhausted() {
-            Continuation::End
-        } else {
-            continuation
-        };
-        self.stopped = Some((reason, continuation.clone()));
-        CursorResult::stop(reason, continuation)
+        self.stopped.stop(reason, continuation)
     }
 }
 
@@ -380,8 +399,8 @@ where
     type Item = I::Item;
 
     async fn next(&mut self) -> Result<CursorResult<I::Item>, FdbBindingError> {
-        if let Some((reason, continuation)) = &self.stopped {
-            return Ok(CursorResult::stop(*reason, continuation.clone()));
+        if let Some(stop) = self.stopped.replay() {
+            return Ok(stop);
         }
         loop {
             if let Some((inner, identity)) = self.inner.as_mut() {
@@ -448,6 +467,14 @@ where
 /// The items of a first cursor, then those of a second one: several ranges
 /// scanned as one.
 ///
+/// ```text
+/// first:   a1 a2 a3 | exhausted
+/// second:              b1 b2 | exhausted
+/// out:     a1 a2 a3 b1 b2  | exhausted
+/// continuation: Nested[ first, second ]   (first is End once it is done)
+/// ```
+///
+///
 /// The second cursor is only built once the first one is exhausted. A stop of
 /// the first one for any other reason stops the concatenation.
 pub struct Concat<A, B, G> {
@@ -465,13 +492,16 @@ where
 {
     /// Builds the cursor resuming at `continuation`, with the builders of both
     /// cursors from their own continuation.
+    ///
+    /// # Errors
+    ///
+    /// When `continuation` is not one of this cursor, or a builder fails.
     pub fn new(
         continuation: &Continuation,
         make_first: impl FnOnce(&Continuation) -> Result<A, FdbBindingError>,
         make_second: G,
     ) -> Result<Self, FdbBindingError> {
-        let [first, second] = <[Continuation; 2]>::try_from(continuation.unnest(2)?)
-            .expect("unnest returns the expected count");
+        let [first, second] = continuation.unnest_array::<2>()?;
         let mut this = Self {
             first: None,
             second: None,
@@ -512,7 +542,7 @@ where
                 } => {
                     return Ok(CursorResult::Next {
                         value,
-                        continuation: Continuation::nest(&[&continuation, &Continuation::Start]),
+                        continuation: Continuation::Nested(vec![continuation, Continuation::Start]),
                     });
                 }
                 CursorResult::Stop {
@@ -525,7 +555,7 @@ where
                 } => {
                     return Ok(CursorResult::stop(
                         reason,
-                        Continuation::nest(&[&continuation, &Continuation::Start]),
+                        Continuation::Nested(vec![continuation, Continuation::Start]),
                     ));
                 }
             }
@@ -540,7 +570,7 @@ where
                 continuation,
             } => CursorResult::Next {
                 value,
-                continuation: Continuation::nest(&[&Continuation::End, &continuation]),
+                continuation: Continuation::Nested(vec![Continuation::End, continuation]),
             },
             CursorResult::Stop {
                 reason: NoNextReason::SourceExhausted,
@@ -551,7 +581,7 @@ where
                 continuation,
             } => CursorResult::stop(
                 reason,
-                Continuation::nest(&[&Continuation::End, &continuation]),
+                Continuation::Nested(vec![Continuation::End, continuation]),
             ),
         })
     }
