@@ -84,6 +84,9 @@ struct Item {
     sort: Vec<u8>,
     /// The slots of the rows the item is made of, outermost first.
     path: Vec<i64>,
+    /// The tables of those rows: a merge must hand out the item of its first
+    /// child that has the sort key, and children read different tables.
+    tables: Vec<usize>,
     /// Made only of rows written in setup.
     stable: bool,
 }
@@ -566,6 +569,7 @@ fn eval(tree: &Tree, forest: &Forest, outer: Option<i64>) -> Vec<Item> {
                 .map(|(suffix, (slot, stable))| Item {
                     sort: suffix.clone(),
                     path: vec![*slot],
+                    tables: vec![*table],
                     stable: *stable,
                 })
                 .collect();
@@ -582,6 +586,7 @@ fn eval(tree: &Tree, forest: &Forest, outer: Option<i64>) -> Vec<Item> {
                     items.push(Item {
                         sort: suffix.clone(),
                         path: vec![*slot],
+                        tables: vec![*table],
                         stable: *stable,
                     });
                 }
@@ -654,9 +659,12 @@ fn combine(outer: &Item, inner: &Item) -> Item {
     sort.extend_from_slice(&inner.sort);
     let mut path = outer.path.clone();
     path.extend_from_slice(&inner.path);
+    let mut tables = outer.tables.clone();
+    tables.extend_from_slice(&inner.tables);
     Item {
         sort,
         path,
+        tables,
         stable: outer.stable && inner.stable,
     }
 }
@@ -834,7 +842,8 @@ impl<'t> Build<'t> {
                         _ => plan.options(),
                     })
                     .build(trx)?;
-                let cursor = cursor.map(move |kv: FdbValue| item_of(&kv.key()[len..]));
+                let table = *table;
+                let cursor = cursor.map(move |kv: FdbValue| item_of(table, &kv.key()[len..]));
                 dyn_cursor(Probe {
                     inner: cursor,
                     id: (this.scope != Scope::Lookahead).then_some(*id),
@@ -845,6 +854,7 @@ impl<'t> Build<'t> {
             }
             Tree::Heads { table, lo, hi } => {
                 let prefix = &prefixes[*table];
+                let table = *table;
                 let len = prefix.len();
                 let bound = move |slot: i64| {
                     let mut key = prefix.clone();
@@ -864,7 +874,7 @@ impl<'t> Build<'t> {
                     inner: Chained::new(
                         trx,
                         continuation,
-                        |position| Ok(item_of(position)),
+                        |position| Ok(item_of(table, position)),
                         |item: &Item| item.sort.clone(),
                         move |previous: Option<Item>| {
                             let begin = match &previous {
@@ -881,7 +891,7 @@ impl<'t> Build<'t> {
                                     ..RangeOption::from((begin.as_slice(), end.as_slice()))
                                 };
                                 let values = trx.get_range(&opt, 1, snapshot).await?;
-                                Ok(values.first().map(|kv| item_of(&kv.key()[len..])))
+                                Ok(values.first().map(|kv| item_of(table, &kv.key()[len..])))
                             }
                         },
                     )?,
@@ -986,13 +996,14 @@ impl<'t> Build<'t> {
     }
 }
 
-/// The item of a row, from its key suffix `(slot, marker, nonce)`.
-fn item_of(suffix: &[u8]) -> Item {
+/// The item of a row of `table`, from its key suffix `(slot, marker, nonce)`.
+fn item_of(table: usize, suffix: &[u8]) -> Item {
     let (slot, marker, _): (i64, String, i64) =
         unpack(suffix).expect("the forest only holds (slot, marker, nonce) keys");
     Item {
         sort: suffix.to_vec(),
         path: vec![slot],
+        tables: vec![table],
         stable: marker == STABLE,
     }
 }
@@ -1341,10 +1352,11 @@ impl CursorWorkload {
                 tables
                     .into_iter()
                     .zip(&prefixes)
-                    .map(|(rows, prefix)| {
+                    .enumerate()
+                    .map(|(table, (rows, prefix))| {
                         rows.into_iter()
                             .map(|(key, _)| {
-                                let item = item_of(&key[prefix.len()..]);
+                                let item = item_of(table, &key[prefix.len()..]);
                                 (item.sort, (item.path[0], item.stable))
                             })
                             .collect()

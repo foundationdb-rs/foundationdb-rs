@@ -36,7 +36,7 @@ const NOISE: u8 = b'N';
 
 /// The trace of an ordered union that returned a key behind one it already
 /// returned: known behaviour of `Union` across transactions when a child
-/// gains a row behind its own position (an open question of the draft).
+/// gains a row behind its own position.
 /// Attempts of a page that still carry its writes; later ones commit read-only.
 const INJECT_ATTEMPTS: u32 = 3;
 const UNION_REEMIT: &str = "CursorCommonsUnionReemit";

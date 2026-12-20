@@ -135,9 +135,9 @@ use foundationdb_simulation::{
 use futures_util::TryStreamExt;
 
 use support::{
-    Codec, MergeKey, PagePlan, PageReads, PagedEnv, Shared, Span, Stats, Table, amount, bump,
-    check_budget, check_kv_page, check_page, drain, hex, hex_list, keys_in, leaf, merge, read_span,
-    reason_counter, run_paged, through_token,
+    Codec, MergeKey, PagePlan, PageReads, Shared, Span, Stats, Table, amount, bump, check_budget,
+    check_kv_page, check_page, drain, hex, hex_list, keys_in, leaf, merge, read_span,
+    reason_counter, through_token,
 };
 
 /// The tree scans every client completes at least, see `start`.
@@ -158,12 +158,8 @@ mod knob {
     pub const PAGED_READ: u32 = 1 << 0;
     pub const MULTI_TXN_SCAN: u32 = 1 << 1;
     pub const JOB: u32 = 1 << 2;
-    pub const PIPELINE: u32 = 1 << 3;
-    pub const CONCAT: u32 = 1 << 4;
-    pub const UNION: u32 = 1 << 5;
-    pub const INTERSECTION: u32 = 1 << 6;
-    pub const FLAT_MAP: u32 = 1 << 7;
-    pub const CHAINED: u32 = 1 << 8;
+    // Bits 3 to 8 were the single-transaction combinator operations, now
+    // covered by the random cursor trees (see `trees`).
     pub const SHARED_BUDGET: u32 = 1 << 9;
     pub const COMBINATOR_SCAN: u32 = 1 << 29;
     pub const OPERATIONS: u32 = (1 << 10) - 1 + COMBINATOR_SCAN;
@@ -198,12 +194,6 @@ enum Op {
     PagedRead,
     MultiTxnScan,
     JobStep,
-    Pipeline,
-    Concat,
-    Union,
-    Intersection,
-    FlatMap,
-    Chained,
     SharedBudget,
     CombinatorScan,
     BadTokens,
@@ -221,12 +211,6 @@ impl Op {
             Op::PagedRead => (knob::PAGED_READ, 14, "op_paged_read"),
             Op::MultiTxnScan => (knob::MULTI_TXN_SCAN, 10, "op_multi_txn_scan"),
             Op::JobStep => (knob::JOB, 25, "op_job_step"),
-            Op::Pipeline => (knob::PIPELINE, 6, "op_pipeline"),
-            Op::Concat => (knob::CONCAT, 6, "op_concat"),
-            Op::Union => (knob::UNION, 6, "op_union"),
-            Op::Intersection => (knob::INTERSECTION, 6, "op_intersection"),
-            Op::FlatMap => (knob::FLAT_MAP, 6, "op_flat_map"),
-            Op::Chained => (knob::CHAINED, 6, "op_chained"),
             Op::SharedBudget => (knob::SHARED_BUDGET, 6, "op_shared_budget"),
             Op::CombinatorScan => (knob::COMBINATOR_SCAN, 10, "op_combinator_scan"),
             Op::BadTokens => (knob::BAD_TOKENS, 4, "op_bad_tokens"),
@@ -239,17 +223,11 @@ impl Op {
         }
     }
 
-    const ALL: [Op; 17] = [
+    const ALL: [Op; 11] = [
         Op::Mutate,
         Op::PagedRead,
         Op::MultiTxnScan,
         Op::JobStep,
-        Op::Pipeline,
-        Op::Concat,
-        Op::Union,
-        Op::Intersection,
-        Op::FlatMap,
-        Op::Chained,
         Op::SharedBudget,
         Op::CombinatorScan,
         Op::BadTokens,
@@ -260,20 +238,17 @@ impl Op {
     ];
 }
 
+/// Tree scans the deterministic tail runs at most to cover every node kind.
+const MAX_FORCED_TREES: usize = 400;
+
 /// Counters that client 0 must have moved by the end of its deterministic
 /// tail, when no run failed: they prove the workload did exercise what it
 /// claims.
-const FORCED_WITNESSES: [&str; 27] = [
+const FORCED_WITNESSES: [&str; 31] = [
     "op_mutate",
     "op_paged_read",
     "op_multi_txn_scan",
     "op_job_step",
-    "op_pipeline",
-    "op_concat",
-    "op_union",
-    "op_intersection",
-    "op_flat_map",
-    "op_chained",
     "op_shared_budget",
     "op_combinator_scan",
     "op_bad_tokens",
@@ -291,15 +266,24 @@ const FORCED_WITNESSES: [&str; 27] = [
     "fail_on_limit_errors",
     "job_crash_resumes",
     "jobs_verified",
+    "tree_node_leaf",
+    "tree_node_heads",
+    "tree_node_filter",
+    "tree_node_picky_filter",
+    "tree_node_skip",
+    "tree_node_map_while",
+    "tree_node_union",
+    "tree_node_intersection",
+    "tree_node_flat_map",
+    "tree_node_concat",
 ];
 
 /// Counters that depend on the faults the simulator injects: reported, never
 /// required.
-const PROBABILISTIC_WITNESSES: [&str; 32] = [
+const PROBABILISTIC_WITNESSES: [&str; 30] = [
     "tree_union_reasons_checked",
     "tree_transactions",
     "tree_pages",
-    "tree_node_heads",
     "tree_tail_scans",
     "bad_token_well_formed",
     "tree_static_scans",
@@ -307,7 +291,6 @@ const PROBABILISTIC_WITNESSES: [&str; 32] = [
     "tree_item_resumes",
     "tree_pages_moved_without_item",
     "tree_deep_scans",
-    "tree_node_picky_filter",
     "combinator_scans_completed",
     "flat_map_scans_at_least_once",
     "mutation_current_row",
@@ -340,14 +323,6 @@ enum Mutation {
 
 /// The pipeline of a combinator operation, drawn before the transaction.
 enum Shape {
-    Pipeline {
-        table: usize,
-        span: Span,
-        reverse: bool,
-        skip: usize,
-        filter_mod: u8,
-        stop_mod: u8,
-    },
     Concat {
         first: (usize, Span, bool),
         second: (usize, Span, bool),
@@ -364,23 +339,6 @@ enum Shape {
         inner: usize,
         inner_reverse: bool,
     },
-    Chained {
-        table: usize,
-    },
-}
-
-fn checksum(key: &[u8]) -> u8 {
-    key.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))
-}
-
-/// The filter of a pipeline.
-fn keeps(key: &[u8], filter_mod: u8) -> bool {
-    filter_mod == 0 || checksum(key) % filter_mod != 0
-}
-
-/// Where the `map_while` of a pipeline ends the scan.
-fn ends(key: &[u8], stop_mod: u8) -> bool {
-    stop_mod != 0 && checksum(key) % stop_mod == 1
 }
 
 /// The step of the skip scan: the first key of the group after the one of
@@ -406,27 +364,9 @@ async fn next_head(
     Ok(values.first().map(|kv| kv.key().to_vec()))
 }
 
-/// What the skip scan must return for these rows.
-fn group_heads(table: &Table, rows: &[(Vec<u8>, Vec<u8>)]) -> Vec<Vec<u8>> {
-    let mut heads = Vec::new();
-    let mut begin = Some(table.span.begin.clone());
-    while let Some(from) = begin {
-        let Some((key, _)) = rows
-            .iter()
-            .find(|(key, _)| key >= &from && table.span.contains(key))
-        else {
-            break;
-        };
-        heads.push(key.clone());
-        begin = table.next_group_begin(key);
-    }
-    heads
-}
-
 impl Shape {
     fn describe(&self) -> String {
         match self {
-            Shape::Pipeline { table, reverse, .. } => format!("pipeline({table}, rev {reverse})"),
             Shape::Concat { first, second } => format!(
                 "concat({}, rev {}; {}, rev {})",
                 first.0, first.2, second.0, second.2
@@ -443,7 +383,6 @@ impl Shape {
                 inner_reverse,
                 ..
             } => format!("flat_map({outer}, rev {outer_reverse}; {inner}, rev {inner_reverse})"),
-            Shape::Chained { table } => format!("chained({table})"),
         }
     }
 }
@@ -555,9 +494,6 @@ async fn scan_page(
                 drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
                 None,
             )
-        }
-        Shape::Pipeline { .. } | Shape::Chained { .. } => {
-            unreachable!("not scanned across transactions")
         }
     })
 }
@@ -1259,85 +1195,11 @@ impl CursorWorkload {
         }
     }
 
-    fn gen_shape(&self, op: Op, plans: &mut [PagePlan]) -> Shape {
-        let table = self.rnd(TABLES as u32) as usize;
-        let other = self.rnd(TABLES as u32) as usize;
-        match op {
-            Op::Pipeline => {
-                let skip = if self.chance(50) {
-                    self.rnd(6) as usize
-                } else {
-                    0
-                };
-                if skip > 0 {
-                    // The skip is not part of the continuation: a page that
-                    // stops before it skipped everything cannot be resumed
-                    // exactly. So the first page reads without leaf limits;
-                    // the row limit on top of the pipeline still applies.
-                    plans[0] = PagePlan {
-                        cap: plans[0].cap,
-                        wrap_limit: plans[0].wrap_limit,
-                        ..PagePlan::unlimited()
-                    };
-                }
-                Shape::Pipeline {
-                    table,
-                    span: self.gen_span(table),
-                    reverse: self.gen_reverse(),
-                    skip,
-                    filter_mod: self.pick(&[0, 2, 3]),
-                    stop_mod: self.pick(&[0, 0, 11, 29]),
-                }
-            }
-            Op::Concat => Shape::Concat {
-                first: (table, self.gen_span(table), self.gen_reverse()),
-                second: (other, self.gen_span(other), self.gen_reverse()),
-            },
-            Op::Union | Op::Intersection => {
-                // Two or three children, in a random order: the item of a
-                // match must be the one of the first child.
-                let mut children: Vec<usize> = (0..TABLES).collect();
-                for i in (1..children.len()).rev() {
-                    children.swap(i, self.rnd(i as u32 + 1) as usize);
-                }
-                if self.chance(50) {
-                    children.pop();
-                }
-                Shape::Merge {
-                    intersection: op == Op::Intersection,
-                    children,
-                    reverse: self.gen_reverse(),
-                }
-            }
-            Op::FlatMap => Shape::FlatMap {
-                outer: table,
-                outer_span: self.gen_span(table),
-                outer_reverse: self.gen_reverse(),
-                inner: other,
-                inner_reverse: self.gen_reverse(),
-            },
-            _ => Shape::Chained { table },
-        }
-    }
-
     /// What the pipeline of `shape` must return, from the reference rows of
     /// every table.
     fn expected_of(&self, shape: &Shape, rows: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Vec<Vec<u8>> {
         let tables = &self.tables;
         match shape {
-            Shape::Pipeline {
-                table,
-                span,
-                reverse,
-                skip,
-                filter_mod,
-                stop_mod,
-            } => keys_in(&rows[*table], span, *reverse)
-                .into_iter()
-                .skip(*skip)
-                .filter(|key| keeps(key, *filter_mod))
-                .take_while(|key| !ends(key, *stop_mod))
-                .collect(),
             Shape::Concat { first, second } => {
                 let mut keys = keys_in(&rows[first.0], &first.1, first.2);
                 keys.extend(keys_in(&rows[second.0], &second.1, second.2));
@@ -1380,183 +1242,6 @@ impl CursorWorkload {
                     keys_in(&rows[*inner], &group, *inner_reverse)
                 })
                 .collect(),
-            Shape::Chained { table } => group_heads(&tables[*table], &rows[*table]),
-        }
-    }
-
-    /// A combinator pipeline, paged from its tokens inside one transaction
-    /// (see [`run_paged`]). Three sequences must be the same: the pages put
-    /// together, one uninterrupted run, and what the model says the pipeline
-    /// returns.
-    async fn op_combinator(&mut self, db: &SimDatabase, op: Op) {
-        let what = op.profile().2;
-        let mut plans = self.gen_plans();
-        let shape = self.gen_shape(op, &mut plans);
-        let page_budget = self.gen_page_budget();
-        let codec = self.gen_codec();
-        let reference_first = self.chance(50);
-        let result = {
-            let (shared, clock, tables) = (&self.shared, &self.clock, &self.tables);
-            let (shape, plans, codec) = (&shape, &plans, &codec);
-            shared
-                .run(db, |trx, _| async move {
-                    let trx: &Transaction = &trx;
-                    let mut rows = Vec::new();
-                    if reference_first {
-                        for table in tables {
-                            rows.push(read_span(trx, &table.span).await?);
-                        }
-                    }
-                    let env = PagedEnv {
-                        shared,
-                        clock,
-                        plans,
-                        page_budget,
-                        codec,
-                        what,
-                    };
-                    let key_of = |kv: FdbValue| kv.key().to_vec();
-                    let paged = match shape {
-                        Shape::Pipeline {
-                            span,
-                            reverse,
-                            skip,
-                            filter_mod,
-                            stop_mod,
-                            ..
-                        } => {
-                            run_paged(trx, &env, |continuation, plan, _| {
-                                // The count left to skip is in the continuation.
-                                Ok(Skip::new(continuation, *skip as u64, |c| {
-                                    leaf(trx, span, *reverse, c, plan)
-                                })?
-                                .filter(|kv: &FdbValue| keeps(kv.key(), *filter_mod))
-                                .map_while(|kv: FdbValue| {
-                                    (!ends(kv.key(), *stop_mod)).then(|| kv.key().to_vec())
-                                })
-                                .limit_rows(plan.wrap_limit))
-                            })
-                            .await?
-                        }
-                        Shape::Concat { first, second } => {
-                            run_paged(trx, &env, |continuation, plan, _| {
-                                // The second cursor is built later, by the
-                                // concatenation: it owns its plan.
-                                let later = plan.clone();
-                                Ok(Concat::new(
-                                    continuation,
-                                    |c| leaf(trx, &first.1, first.2, c, plan),
-                                    move |c| leaf(trx, &second.1, second.2, c, &later),
-                                )?
-                                .map(key_of)
-                                .limit_rows(plan.wrap_limit))
-                            })
-                            .await?
-                        }
-                        Shape::Merge {
-                            intersection,
-                            children,
-                            reverse,
-                        } => {
-                            let prefix_len = tables[0].prefix.len();
-                            let merge_key = |kv: &FdbValue| MergeKey {
-                                suffix: kv.key()[prefix_len..].to_vec(),
-                                reverse: *reverse,
-                            };
-                            if *intersection {
-                                run_paged(trx, &env, |continuation, plan, _| {
-                                    Ok(Intersection::new(
-                                        continuation,
-                                        children.len(),
-                                        |i, c| {
-                                            leaf(trx, &tables[children[i]].span, *reverse, c, plan)
-                                        },
-                                        merge_key,
-                                    )?
-                                    .map(key_of)
-                                    .limit_rows(plan.wrap_limit))
-                                })
-                                .await?
-                            } else {
-                                run_paged(trx, &env, |continuation, plan, _| {
-                                    Ok(Union::new(
-                                        continuation,
-                                        children.len(),
-                                        |i, c| {
-                                            leaf(trx, &tables[children[i]].span, *reverse, c, plan)
-                                        },
-                                        merge_key,
-                                    )?
-                                    .map(key_of)
-                                    .limit_rows(plan.wrap_limit))
-                                })
-                                .await?
-                            }
-                        }
-                        Shape::FlatMap {
-                            outer,
-                            outer_span,
-                            outer_reverse,
-                            inner,
-                            inner_reverse,
-                        } => {
-                            let (outer, inner) = (&tables[*outer], &tables[*inner]);
-                            run_paged(trx, &env, |continuation, plan, _| {
-                                let later = plan.clone();
-                                Ok(FlatMap::new(
-                                    continuation,
-                                    |c| leaf(trx, outer_span, *outer_reverse, c, plan),
-                                    |kv: &FdbValue| kv.key().to_vec(),
-                                    move |kv: FdbValue, c: &Continuation| {
-                                        // The rows of the inner table in the group
-                                        // of the outer key.
-                                        let group = inner.group_span(outer.suffix(kv.key()));
-                                        leaf(trx, &group, *inner_reverse, c, &later)
-                                    },
-                                )?
-                                .map(key_of)
-                                .limit_rows(plan.wrap_limit))
-                            })
-                            .await?
-                        }
-                        Shape::Chained { table } => {
-                            let table = &tables[*table];
-                            run_paged(trx, &env, |continuation, plan, _| {
-                                let snapshot = plan.snapshot;
-                                Ok(Chained::new(
-                                    trx,
-                                    continuation,
-                                    |position| Ok(table.key(position)),
-                                    |key: &Vec<u8>| table.suffix(key).to_vec(),
-                                    move |previous| next_head(trx, table, previous, snapshot),
-                                )?
-                                .limit_rows(plan.wrap_limit))
-                            })
-                            .await?
-                        }
-                    };
-                    if !reference_first {
-                        for table in tables {
-                            rows.push(read_span(trx, &table.span).await?);
-                        }
-                    }
-                    Ok::<_, FdbBindingError>((rows, paged))
-                })
-                .await
-        };
-        match result {
-            Ok((rows, paged)) => {
-                merge(&mut self.counters, &paged.stats);
-                for (table, rows) in rows.iter().enumerate() {
-                    let span = self.tables[table].span.clone();
-                    self.check_reference(table, &span, rows);
-                }
-                let expected = self.expected_of(&shape, &rows);
-                let context = format!("plans {plans:?}");
-                self.expect_same(&format!("{what} pages"), &paged.paged, &expected, &context);
-                self.expect_same(&format!("{what} straight"), &paged.straight, &expected, "");
-            }
-            Err(error) => self.run_error(what, &error),
         }
     }
 
@@ -2199,17 +1884,46 @@ impl CursorWorkload {
     /// Draws the pipeline of a combinator scan: a concatenation, a merge or a
     /// flat map.
     fn gen_scan_shape(&self) -> Shape {
-        let op = self.pick(&[Op::Concat, Op::Union, Op::Intersection, Op::FlatMap]);
-        let mut shape = self.gen_shape(op, &mut []);
-        // The two parts of a concatenation must not overlap, or a row would
-        // legitimately come twice.
-        if let Shape::Concat { first, second } = &mut shape
-            && first.0 == second.0
-        {
-            second.0 = (first.0 + 1) % TABLES;
-            second.1 = self.gen_span(second.0);
+        let table = self.rnd(TABLES as u32) as usize;
+        let other = self.rnd(TABLES as u32) as usize;
+        match self.rnd(4) {
+            0 => {
+                // The two parts of a concatenation must not overlap, or a row
+                // would legitimately come twice.
+                let other = if other == table {
+                    (table + 1) % TABLES
+                } else {
+                    other
+                };
+                Shape::Concat {
+                    first: (table, self.gen_span(table), self.gen_reverse()),
+                    second: (other, self.gen_span(other), self.gen_reverse()),
+                }
+            }
+            kind @ (1 | 2) => {
+                // Two or three children, in a random order: the item of a
+                // match must be the one of the first child.
+                let mut children: Vec<usize> = (0..TABLES).collect();
+                for i in (1..children.len()).rev() {
+                    children.swap(i, self.rnd(i as u32 + 1) as usize);
+                }
+                if self.chance(50) {
+                    children.pop();
+                }
+                Shape::Merge {
+                    intersection: kind == 2,
+                    children,
+                    reverse: self.gen_reverse(),
+                }
+            }
+            _ => Shape::FlatMap {
+                outer: table,
+                outer_span: self.gen_span(table),
+                outer_reverse: self.gen_reverse(),
+                inner: other,
+                inner_reverse: self.gen_reverse(),
+            },
         }
-        shape
     }
 
     /// What a combinator scan must return for these rows, as identities (see
@@ -2238,7 +1952,7 @@ impl CursorWorkload {
                         .collect::<Vec<_>>()
                 })
                 .collect(),
-            _ => self.expected_of(shape, rows),
+            Shape::Concat { .. } => self.expected_of(shape, rows),
         }
     }
 
@@ -2255,7 +1969,7 @@ impl CursorWorkload {
                 Ok((outer, inner)) => vec![outer, inner],
                 Err(_) => Vec::new(),
             },
-            _ => vec![id.to_vec()],
+            Shape::Concat { .. } => vec![id.to_vec()],
         }
     }
 
@@ -2919,12 +2633,6 @@ impl CursorWorkload {
             Op::CommonsScan => self.op_commons_scan(db).await,
             Op::TreeScan => self.op_tree_scan(db).await,
             Op::TreeMutate => self.op_tree_mutate(db).await,
-            Op::Pipeline
-            | Op::Concat
-            | Op::Union
-            | Op::Intersection
-            | Op::FlatMap
-            | Op::Chained => self.op_combinator(db, op).await,
         }
         self.flush_violations();
     }
@@ -3008,6 +2716,21 @@ impl CursorWorkload {
             }
         }
         self.forced = None;
+        // Random cursor trees until every kind of node was in a scan that
+        // passed, and a `map_while` ended a page: the trees are what checks
+        // the combinators.
+        let wanted: Vec<&str> = FORCED_WITNESSES
+            .iter()
+            .copied()
+            .filter(|witness| witness.starts_with("tree_node_"))
+            .chain(["stop_closure_stopped_first"])
+            .collect();
+        for _ in 0..MAX_FORCED_TREES {
+            if wanted.iter().all(|witness| self.count(witness) > 0) {
+                break;
+            }
+            self.run_op(db, Op::TreeScan).await;
+        }
     }
 
     /// The final state: the tables are the models, by a plain read and by
