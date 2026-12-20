@@ -92,9 +92,25 @@ pub struct KeyValueCursorBuilder {
     continuation: Continuation,
     options: CursorOptions,
     scan_id: Option<u64>,
+    /// Removed from the keys in continuations, see [`Self::strip_prefix`].
+    strip: Vec<u8>,
 }
 
 impl KeyValueCursorBuilder {
+    /// Leaves `prefix` out of the continuations: a token then holds the key
+    /// without it, and the prefix is put back on resume. Both bounds must
+    /// start with it. [`KeyValueCursor::builder`] strips its subspace;
+    /// [`KeyValueCursor::builder_range`] strips nothing by default.
+    ///
+    /// The prefix is fixed by the code, not derived from the bounds: a scan
+    /// whose bounds change between pages (an end that moves to "now") still
+    /// resumes at the right key.
+    #[must_use]
+    pub fn strip_prefix(mut self, prefix: impl Into<Vec<u8>>) -> Self {
+        self.strip = prefix.into();
+        self
+    }
+
     /// Resumes from `continuation`. Default [`Continuation::Start`].
     #[must_use]
     pub fn continuation(mut self, continuation: Continuation) -> Self {
@@ -168,9 +184,14 @@ impl KeyValueCursorBuilder {
     ///
     /// When the continuation resumes outside of the range, or is a
     /// [`Nested`](Continuation::Nested) one: a continuation of another cursor.
+    /// When a bound does not start with the [stripped prefix](Self::strip_prefix).
     pub fn build(self, trx: &Transaction) -> Result<KeyValueCursor<'_>, ContinuationError> {
-        let prefix_len = common_prefix_len(&self.begin, &self.end);
-        let prefix = self.begin[..prefix_len].to_vec();
+        if !self.begin.starts_with(&self.strip) || !self.end.starts_with(&self.strip) {
+            return Err(ContinuationError::new(
+                "both bounds of the range must start with the stripped prefix",
+            ));
+        }
+        let prefix = self.strip;
 
         let (mut fetch_begin, mut fetch_end) = (
             KeySelector::first_greater_or_equal(self.begin.clone()),
@@ -216,18 +237,16 @@ impl KeyValueCursorBuilder {
     }
 }
 
-fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
-    a.iter().zip(b).take_while(|(x, y)| x == y).count()
-}
-
 /// A cursor over the key-values of a range, in one transaction.
 ///
-/// Its continuation is the last key it returned, with the prefix the two range
-/// bounds share removed. On resume the prefix is put back and the bound
-/// becomes exclusive: the low bound going forward, the high bound in reverse.
+/// Its continuation is the last key it returned, without the subspace of
+/// [`builder`](Self::builder) (or the prefix given to
+/// [`strip_prefix`](KeyValueCursorBuilder::strip_prefix)). On resume the
+/// prefix is put back and the bound becomes exclusive: the low bound going
+/// forward, the high bound in reverse.
 ///
 /// ```text
-/// range  [ prefix/a , prefix/z )          shared prefix "prefix/" is stripped
+/// range  [ prefix/a , prefix/z )          subspace "prefix/" is stripped
 /// keys      prefix/b   prefix/c   prefix/f   prefix/k
 /// items     b          c          f  <- stop (budget), continuation At("f")
 /// resume                             ( f ...        exclusive: starts at k
@@ -243,10 +262,12 @@ fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
 /// * [`row_limit`](CursorOptions::row_limit): in-band, stops with
 ///   [`ReturnLimitReached`](NoNextReason::ReturnLimitReached).
 /// * the [`ClientBudget`](crate::ClientBudget) of the transaction:
-///   out-of-band. The cursor checks it before every item except its first one
-///   (the free initial pass), and before every batch it would fetch; it also
-///   caps the size of each batch to what is left of the byte and key-value
-///   allowances. Usage is recorded when a batch resolves, so a time stop can
+///   out-of-band. The cursor checks it before every batch it would fetch,
+///   except for its first item (the free initial pass), and caps the size of
+///   each batch to what is left of the byte and key-value allowances. Rows of
+///   a batch already fetched are paid for: only the time limit stops the
+///   cursor before it hands them out, so cursors sharing the budget do not
+///   waste it. Usage is recorded when a batch resolves, so a time stop can
 ///   still overshoot by one batch.
 ///
 /// ```text
@@ -327,10 +348,12 @@ impl KeyValueCursor<'static> {
     #[must_use]
     pub fn builder(subspace: &Subspace) -> KeyValueCursorBuilder {
         let (begin, end) = subspace.range();
-        Self::builder_range(begin, end)
+        Self::builder_range(begin, end).strip_prefix(subspace.bytes())
     }
 
-    /// A builder scanning the keys `begin <= key < end`.
+    /// A builder scanning the keys `begin <= key < end`. Its continuations
+    /// hold whole keys, unless a prefix is
+    /// [stripped](KeyValueCursorBuilder::strip_prefix).
     pub fn builder_range(
         begin: impl Into<Vec<u8>>,
         end: impl Into<Vec<u8>>,
@@ -342,6 +365,7 @@ impl KeyValueCursor<'static> {
             continuation: Continuation::Start,
             options: CursorOptions::default(),
             scan_id: None,
+            strip: Vec::new(),
         }
     }
 }
@@ -420,7 +444,15 @@ impl KeyValueCursor<'_> {
             // The free initial pass: the first item is never stopped by the
             // budget, so that a page always makes progress.
             let free_pass = self.returned == 0;
-            if !free_pass && let Err(exceeded) = self.trx.check_client_budget_ref() {
+            // Rows already fetched are paid for: only the time limit stops
+            // them. Other cursors of the transaction may have spent the read
+            // allowance since this batch was fetched; dropping the batch then
+            // would waste it.
+            let buffered = self.batch.as_ref().is_some_and(|batch| batch.len() > 0);
+            if !free_pass
+                && let Err(exceeded) = self.trx.check_client_budget_ref()
+                && (!buffered || exceeded.kind == BudgetKind::Time)
+            {
                 return self.out_of_band(exceeded);
             }
 

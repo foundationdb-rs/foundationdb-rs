@@ -881,10 +881,7 @@ impl CursorWorkload {
                 .run(db, |trx, _| async move {
                     let mut forest = Vec::new();
                     for prefix in prefixes {
-                        let span = Span {
-                            begin: prefix.clone(),
-                            end: strinc(prefix),
-                        };
+                        let span = Span::new(prefix.clone(), strinc(prefix));
                         forest.push(read_span(&trx, &span).await?);
                     }
                     Ok::<_, FdbBindingError>(forest)

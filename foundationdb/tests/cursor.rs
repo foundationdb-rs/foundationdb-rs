@@ -394,6 +394,127 @@ async fn scan_state_spans_transactions() -> Result<(), FdbBindingError> {
 
 /// Tokens through a codec of the application: the binding check of the
 /// relational layer, which refuses the token of another query.
+/// Two leaves on one transaction share the key-value budget without wasting
+/// it: rows a leaf already fetched are handed out even once the other leaf
+/// spent the rest.
+#[tokio::test]
+async fn leaves_sharing_a_budget_do_not_waste_it() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let a = fill(&db, "share-a", 40).await?;
+    let b = fill(&db, "share-b", 40).await?;
+    let trx = db.create_trx()?;
+    trx.set_client_budget(ClientBudget {
+        max_keys_values_fetched: Some(20),
+        ..ClientBudget::default()
+    });
+    let mut left = KeyValueCursor::builder(&a).build(&trx)?;
+    let mut right = KeyValueCursor::builder(&b).build(&trx)?;
+    let (mut delivered, mut left_on, mut right_on) = (0, true, true);
+    while left_on || right_on {
+        for (cursor, on) in [(&mut left, &mut left_on), (&mut right, &mut right_on)] {
+            if *on {
+                match cursor.next().await? {
+                    CursorResult::Next { .. } => delivered += 1,
+                    CursorResult::Stop { reason, .. } => {
+                        assert_eq!(reason, NoNextReason::ScanLimitReached);
+                        *on = false;
+                    }
+                }
+            }
+        }
+    }
+    let fetched = trx.attempt_usage().keys_values_fetched;
+    assert!(
+        delivered + 1 >= fetched,
+        "{delivered} rows delivered for {fetched} key-values fetched"
+    );
+    assert!(
+        delivered >= 20,
+        "{delivered} rows delivered for a budget of 20"
+    );
+
+    cleanup(&db, &a).await?;
+    cleanup(&db, &b).await
+}
+
+/// A continuation of `builder_range` holds the whole key, so a scan whose end
+/// moves between pages still resumes at the right row.
+#[tokio::test]
+async fn a_range_whose_end_moves_resumes_exactly() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let root = Subspace::all().subspace(&("test-cursor", "moving-end", common::random_str(8)));
+    let prefix = root.bytes().to_vec();
+    let keys: Vec<&[u8]> = vec![b"k1", b"k12", b"k15", b"k17", b"k3", b"k5", b"k7"];
+    db.run(|trx, _| {
+        let (prefix, keys) = (&prefix, &keys);
+        async move {
+            for key in keys {
+                trx.set(&[&prefix[..], key].concat(), b"");
+            }
+            Ok::<_, FdbBindingError>(())
+        }
+    })
+    .await?;
+    let bound = |suffix: &[u8]| [&prefix[..], suffix].concat();
+
+    let trx = db.create_trx()?;
+    let first = KeyValueCursor::builder_range(bound(b"k1"), bound(b"k19"))
+        .row_limit(2)
+        .build(&trx)?
+        .map(|kv: FdbValue| kv.key()[prefix.len()..].to_vec())
+        .collect()
+        .await?;
+    assert_eq!(first.items, vec![b"k1".to_vec(), b"k12".to_vec()]);
+    // The end moves: the shared prefix of the bounds is now shorter.
+    let rest = KeyValueCursor::builder_range(bound(b"k1"), bound(b"k9"))
+        .continuation(first.continuation)
+        .build(&trx)?
+        .map(|kv: FdbValue| kv.key()[prefix.len()..].to_vec())
+        .collect()
+        .await?;
+    assert_eq!(
+        rest.items,
+        [b"k15".as_slice(), b"k17", b"k3", b"k5", b"k7"].map(<[u8]>::to_vec)
+    );
+
+    // A stripped prefix the bounds do not start with is refused.
+    assert!(
+        KeyValueCursor::builder_range(bound(b"k1"), bound(b"k9"))
+            .strip_prefix(bound(b"k1"))
+            .build(&trx)
+            .is_err()
+    );
+    cleanup(&db, &root).await
+}
+
+/// `budget_stop`: the rule of the leaves, for leaves of your own.
+#[tokio::test]
+async fn budget_stop_keeps_the_free_pass() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "budget-stop", 5).await?;
+    let trx = db.create_trx()?;
+    trx.set_client_budget(ClientBudget {
+        max_keys_values_fetched: Some(2),
+        ..ClientBudget::default()
+    });
+    assert_eq!(budget_stop(&trx, 0), None, "nothing read yet");
+    let opt = RangeOption {
+        limit: Some(2),
+        ..RangeOption::from(subspace.range())
+    };
+    trx.get_range(&opt, 1, false).await?;
+    assert_eq!(budget_stop(&trx, 0), None, "the free initial pass");
+    assert_eq!(
+        budget_stop(&trx, 1),
+        Some(NoNextReason::ScanLimitReached),
+        "the limit is reached: the next read would exceed it"
+    );
+    let allowance = trx.client_read_allowance();
+    assert_eq!(allowance.keys_values_fetched, Some((2, 2)));
+    assert_eq!(allowance.bytes_read, None);
+    cleanup(&db, &subspace).await
+}
+
 /// `ScanState` drives any cursor: a filtered scan across transactions, its
 /// pages collected with `collect`, stale and foreign pages refused.
 #[tokio::test]

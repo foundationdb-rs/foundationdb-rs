@@ -68,10 +68,6 @@ async fn clear_prefix(db: &Database, prefix: &[u8]) -> Result<(), FdbBindingErro
     .await
 }
 
-fn common_prefix(a: &[u8], b: &[u8]) -> usize {
-    a.iter().zip(b).take_while(|(x, y)| x == y).count()
-}
-
 /// Drains a cursor checking the invariants on the way: a stop carries End iff
 /// exhausted, and a stop is sticky.
 async fn drain<C: Cursor>(
@@ -363,7 +359,6 @@ async fn kv_random_paging_matches_model() -> Result<(), FdbBindingError> {
             }
         };
         let reverse = rng.chance(40);
-        let strip = common_prefix(&begin, &end);
         let mut expected: Vec<Vec<u8>> = keys
             .iter()
             .filter(|k| **k >= begin && **k < end)
@@ -415,7 +410,8 @@ async fn kv_random_paging_matches_model() -> Result<(), FdbBindingError> {
             let (items, reason, stop) = drain(cursor).await?;
             for (kv, c) in &items {
                 assert!(kv.key() >= &begin[..] && kv.key() < &end[..], "{ctx}");
-                assert_eq!(c, &Continuation::At(kv.key()[strip..].to_vec()), "{ctx}");
+                // `builder_range` strips nothing: a token holds the whole key.
+                assert_eq!(c, &Continuation::At(kv.key().to_vec()), "{ctx}");
             }
             if !reason.is_source_exhausted() {
                 assert!(
@@ -502,9 +498,8 @@ async fn kv_resume_at_the_edges() -> Result<(), FdbBindingError> {
     )
     .await?;
     let (begin, end) = (keys[0].clone(), [&prefix[..], &[0xff]].concat());
-    let strip = common_prefix(&begin, &end);
     let trx = db.create_trx()?;
-    let last = Continuation::At(keys[4][strip..].to_vec());
+    let last = Continuation::At(keys[4].clone());
     let (items, r, _) = drain(
         KeyValueCursor::builder_range(begin.clone(), end.clone())
             .continuation(last)
@@ -513,7 +508,7 @@ async fn kv_resume_at_the_edges() -> Result<(), FdbBindingError> {
     .await?;
     assert!(items.is_empty());
     assert_eq!(r, NoNextReason::SourceExhausted);
-    let first = Continuation::At(keys[0][strip..].to_vec());
+    let first = Continuation::At(keys[0].clone());
     let (items, r, _) = drain(
         KeyValueCursor::builder_range(begin.clone(), end.clone())
             .reverse(true)
@@ -526,12 +521,11 @@ async fn kv_resume_at_the_edges() -> Result<(), FdbBindingError> {
     clear_prefix(&db, &prefix).await
 }
 
-/// Regression (minor): `CursorOptions::mode` claims any streaming mode can be chosen
-/// per cursor, but `StreamingMode::Exact` without a row limit (and without a
-/// budget) makes every fetch fail with `exact_mode_without_limits` (2210):
-/// the cursor passes `limit: Some(0)`.
+/// `StreamingMode::Exact` without a row limit (and without a budget) still
+/// scans: the cursor falls back to `WantAll` rather than pass `limit: 0`,
+/// which FoundationDB refuses (`exact_mode_without_limits`, 2210).
 #[tokio::test]
-async fn exact_mode_without_row_limit_fails() -> Result<(), FdbBindingError> {
+async fn exact_mode_without_row_limit_still_scans() -> Result<(), FdbBindingError> {
     let db = common::database().await?;
     let prefix = root();
     write_keys(&db, &[([&prefix[..], b"k"].concat(), vec![])]).await?;
@@ -551,15 +545,10 @@ async fn exact_mode_without_row_limit_fails() -> Result<(), FdbBindingError> {
 // ScanState
 // ---------------------------------------------------------------------------
 
-/// Regression: the doc of `ScanState` says "Range and direction live here, so a
-/// continuation cannot be resumed over another range or in the other
-/// direction by mistake", and `advance` "rejects a page of another scan". But
-/// `Clone` keeps the scan id and `reverse()` / `with_continuation()` are
-/// builder methods on a value: `scan.clone().reverse(true)` is another scan
-/// (other direction) sharing the id, and its page advances the forward scan,
-/// which then silently skips every row.
+/// A clone set to the other direction is another scan: its page is foreign
+/// to the original, which would otherwise skip every row.
 #[tokio::test]
-async fn scan_state_page_of_reversed_clone_is_accepted() -> Result<(), FdbBindingError> {
+async fn scan_state_page_of_reversed_clone_is_refused() -> Result<(), FdbBindingError> {
     let db = common::database().await?;
     let prefix = root();
     let keys: Vec<Vec<u8>> = (0u8..10)

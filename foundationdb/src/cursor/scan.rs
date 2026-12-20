@@ -143,6 +143,8 @@ pub struct ScanState {
     id: u64,
     /// `None` for a scan of any cursor, see [`ScanState::from_start`].
     range: Option<(Vec<u8>, Vec<u8>)>,
+    /// Left out of the continuations, see [`KeyValueCursorBuilder::strip_prefix`](super::KeyValueCursorBuilder::strip_prefix).
+    strip: Vec<u8>,
     reverse: bool,
     continuation: Continuation,
 }
@@ -158,6 +160,7 @@ impl Clone for ScanState {
         Self {
             id: next_scan_id(),
             range: self.range.clone(),
+            strip: self.strip.clone(),
             reverse: self.reverse,
             continuation: self.continuation.clone(),
         }
@@ -169,14 +172,19 @@ impl ScanState {
     #[must_use]
     pub fn new(subspace: &Subspace) -> Self {
         let (begin, end) = subspace.range();
-        Self::range(begin, end)
+        Self {
+            strip: subspace.bytes().to_vec(),
+            ..Self::range(begin, end)
+        }
     }
 
-    /// A scan of the keys `begin <= key < end`, from the start.
+    /// A scan of the keys `begin <= key < end`, from the start. Its tokens
+    /// hold whole keys; [`new`](Self::new) leaves the subspace out.
     pub fn range(begin: impl Into<Vec<u8>>, end: impl Into<Vec<u8>>) -> Self {
         Self {
             id: next_scan_id(),
             range: Some((begin.into(), end.into())),
+            strip: Vec::new(),
             reverse: false,
             continuation: Continuation::Start,
         }
@@ -191,6 +199,7 @@ impl ScanState {
         Self {
             id: next_scan_id(),
             range: None,
+            strip: Vec::new(),
             reverse: false,
             continuation: Continuation::Start,
         }
@@ -301,6 +310,7 @@ impl ScanState {
             ));
         };
         KeyValueCursor::builder_range(begin.clone(), end.clone())
+            .strip_prefix(self.strip.clone())
             .reverse(self.reverse)
             .continuation(self.continuation.clone())
             .options(options)
@@ -395,6 +405,11 @@ where
     type Item = C::Item;
 
     async fn next(&mut self) -> Result<CursorResult<C::Item>, FdbBindingError> {
+        // The page records the first stop: replay it, whatever the inner
+        // cursor would return after it.
+        if let Some((reason, continuation)) = &self.stopped {
+            return Ok(CursorResult::stop(*reason, continuation.clone()));
+        }
         let result = self.inner.next().await?;
         match &result {
             CursorResult::Next { continuation, .. } => {

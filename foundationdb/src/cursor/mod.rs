@@ -49,8 +49,9 @@
 //!    [`SourceExhausted`](NoNextReason::SourceExhausted): stop with
 //!    [`StickyStop::stop`].
 //! 3. The continuation of an item resumes right after *that* item, not after
-//!    the last thing read; the continuation of a stop resumes where it
-//!    stopped.
+//!    the last thing read: it is never [`End`](Continuation::End), and never
+//!    the continuation the cursor started from. The continuation of a stop
+//!    resumes where it stopped.
 //! 4. Resuming means building the same tree of cursors again from the token.
 //!    A node with children nests their positions with [`Continuation::nest`]
 //!    and reads them back with [`Continuation::unnest`], where
@@ -246,7 +247,9 @@ impl From<BudgetKind> for NoNextReason {
 /// * otherwise the leaf stops once a limit is exceeded, and also once the
 ///   key-value or byte limit is *reached*: its next read would exceed it.
 ///
-/// Call it before each read of the leaf.
+/// Call it before each read of the leaf. Items it already read are paid
+/// for: hand them out, checking only the time limit if you want, rather
+/// than dropping them, or leaves sharing the budget waste it.
 #[must_use]
 pub fn budget_stop(trx: &crate::Transaction, returned: usize) -> Option<NoNextReason> {
     if returned == 0 {
@@ -280,28 +283,41 @@ pub fn budget_stop(trx: &crate::Transaction, returned: usize) -> Option<NoNextRe
 /// use foundationdb::FdbBindingError;
 /// use foundationdb::cursor::{Cursor, CursorResult, StickyStop};
 ///
-/// /// Hands out items from a closure until it returns `None`.
-/// struct FromFn<F> {
-///     f: F,
+/// use foundationdb::cursor::{Continuation, NoNextReason};
+///
+/// /// The numbers `next..end`, resumable: the continuation is the next number.
+/// struct Numbers {
+///     next: u64,
+///     end: u64,
 ///     stopped: StickyStop,
 /// }
 ///
-/// impl<F: FnMut() -> Option<u32> + Send> Cursor for FromFn<F> {
-///     type Item = u32;
+/// impl Numbers {
+///     fn new(continuation: &Continuation, end: u64) -> Self {
+///         let next = match continuation.position() {
+///             Some(bytes) => bytes.try_into().map(u64::from_be_bytes).unwrap_or(end),
+///             None => 0,
+///         };
+///         Self { next, end, stopped: StickyStop::exhausted_if(continuation.is_end()) }
+///     }
+/// }
 ///
-///     async fn next(&mut self) -> Result<CursorResult<u32>, FdbBindingError> {
+/// impl Cursor for Numbers {
+///     type Item = u64;
+///
+///     async fn next(&mut self) -> Result<CursorResult<u64>, FdbBindingError> {
 ///         if let Some(stop) = self.stopped.replay() {
 ///             return Ok(stop);
 ///         }
-///         Ok(match (self.f)() {
-///             Some(value) => CursorResult::Next {
-///                 value,
-///                 continuation: foundationdb::cursor::Continuation::Start,
-///             },
-///             None => self.stopped.stop(
-///                 foundationdb::cursor::NoNextReason::SourceExhausted,
-///                 foundationdb::cursor::Continuation::End,
-///             ),
+///         if self.next >= self.end {
+///             return Ok(self.stopped.stop(NoNextReason::SourceExhausted, Continuation::End));
+///         }
+///         let value = self.next;
+///         self.next += 1;
+///         Ok(CursorResult::Next {
+///             value,
+///             // Resumes right after this item.
+///             continuation: Continuation::At(self.next.to_be_bytes().to_vec()),
 ///         })
 ///     }
 /// }
@@ -605,4 +621,71 @@ pub struct Collected<T> {
     pub reason: NoNextReason,
     /// Where to resume, [`Continuation::End`] when exhausted.
     pub continuation: Continuation,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sticky_stop_replays_and_forces_end_only_when_exhausted() {
+        let mut stopped = StickyStop::new();
+        assert!(stopped.replay::<()>().is_none());
+        let at = Continuation::At(vec![7]);
+        let first: CursorResult<()> = stopped.stop(NoNextReason::ScanLimitReached, at.clone());
+        assert_eq!(
+            first,
+            CursorResult::stop(NoNextReason::ScanLimitReached, at.clone())
+        );
+        assert_eq!(stopped.replay::<()>(), Some(first));
+        assert_eq!(stopped.reason(), Some(NoNextReason::ScanLimitReached));
+        assert_eq!(stopped.continuation(), Some(&at));
+
+        let mut exhausted = StickyStop::new();
+        let stop: CursorResult<()> = exhausted.stop(NoNextReason::SourceExhausted, at);
+        assert_eq!(stop.continuation(), &Continuation::End);
+        assert_eq!(
+            StickyStop::exhausted_if(true).replay::<()>(),
+            Some(CursorResult::exhausted())
+        );
+        assert!(StickyStop::exhausted_if(false).replay::<()>().is_none());
+    }
+
+    #[test]
+    fn reasons_order_from_exhausted_to_byte_limit() {
+        use NoNextReason::*;
+        let order = [
+            SourceExhausted,
+            ReturnLimitReached,
+            TimeLimitReached,
+            ScanLimitReached,
+            ByteLimitReached,
+        ];
+        for (i, a) in order.iter().enumerate() {
+            for (j, b) in order.iter().enumerate() {
+                assert_eq!(a.strongest(*b), order[i.max(j)], "{a:?} {b:?}");
+                assert_eq!(a.weakest(*b), order[i.min(j)], "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn budget_kinds_map_to_out_of_band_reasons() {
+        for kind in [
+            BudgetKind::Time,
+            BudgetKind::BytesRead,
+            BudgetKind::BytesWritten,
+            BudgetKind::KeysValuesFetched,
+        ] {
+            assert!(NoNextReason::from(kind).is_out_of_band(), "{kind:?}");
+        }
+        assert_eq!(
+            NoNextReason::from(BudgetKind::KeysValuesFetched),
+            NoNextReason::ScanLimitReached
+        );
+        assert_eq!(
+            NoNextReason::from(BudgetKind::BytesWritten),
+            NoNextReason::ByteLimitReached
+        );
+    }
 }

@@ -555,7 +555,7 @@ impl CursorWorkload {
         if begin >= end {
             return table.span.clone();
         }
-        Span { begin, end }
+        Span::new(begin, end)
     }
 
     /// The knobs of one page.
@@ -1268,10 +1268,7 @@ impl CursorWorkload {
                     // without a read.
                     let reads = trx.attempt_usage().call_get_range;
                     let mut ended = leaf(trx, span, false, &Continuation::End, &plan)?;
-                    let empty = Span {
-                        begin: span.end.clone(),
-                        end: span.begin.clone(),
-                    };
+                    let empty = Span::new(span.end.clone(), span.begin.clone());
                     let mut nothing = leaf(trx, &empty, false, &start, &plan)?;
                     let ended =
                         drain(&mut ended, &Continuation::End, usize::MAX, shared, WHAT).await?;
@@ -1307,6 +1304,7 @@ impl CursorWorkload {
                     );
                     let mut strict =
                         KeyValueCursor::builder_range(span.begin.clone(), span.end.clone())
+                            .strip_prefix(span.strip.clone())
                             .fail_on_limit(true)
                             .build(trx)?;
                     let mut returned = 0;

@@ -119,7 +119,7 @@ where
     A: Cursor + Send,
     B: Cursor<Item = A::Item> + Send,
     A::Item: Send,
-    F: Fn(&A::Item) -> i64 + Send,
+    F: Fn(&A::Item) -> Result<i64, FdbBindingError> + Send,
 {
     type Item = i64;
 
@@ -148,7 +148,7 @@ where
             else {
                 unreachable!("both indexes have an entry")
             };
-            let (l, r) = ((self.id_of)(l), (self.id_of)(r));
+            let (l, r) = ((self.id_of)(l)?, (self.id_of)(r)?);
             match l.cmp(&r) {
                 // The index behind skips its entry: it cannot match.
                 std::cmp::Ordering::Less => self.left.consume(),
@@ -225,7 +225,8 @@ async fn query(db: &Database, m: &Model, max_kv: Option<u64>) -> Result<Vec<i64>
                             paris
                                 .unpack::<(i64,)>(entry.key())
                                 .or_else(|_| thirties.unpack::<(i64,)>(entry.key()))
-                                .map_or(-1, |(id,)| id)
+                                .map(|(id,)| id)
+                                .map_err(FdbBindingError::PackError)
                         },
                     )?;
                     let mut cursor = scan.track(join);

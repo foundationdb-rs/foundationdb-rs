@@ -65,10 +65,6 @@ pub fn strinc(prefix: &[u8]) -> Vec<u8> {
     unreachable!("the prefixes of this workload never are all 0xff")
 }
 
-pub fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
-    a.iter().zip(b).take_while(|(x, y)| x == y).count()
-}
-
 /// What the closures running inside `db.run` may touch: everything here is
 /// `Sync`, so the futures of the cursors stay `Send`, and none of it is
 /// control flow. Violations are recorded here and reported once the run
@@ -140,6 +136,10 @@ impl Shared {
 pub struct Span {
     pub begin: Vec<u8>,
     pub end: Vec<u8>,
+    /// The prefix the cursors over this span leave out of their continuations
+    /// (`strip_prefix`): the subspace of a table scanned as a subspace, else
+    /// nothing.
+    pub strip: Vec<u8>,
 }
 
 impl Span {
@@ -147,10 +147,19 @@ impl Span {
         self.begin.as_slice() <= key && key < self.end.as_slice()
     }
 
-    /// The bytes a [`KeyValueCursor`] strips from its continuations: what both
-    /// bounds share.
+    /// A span of the keys `begin <= key < end` whose cursors keep whole keys.
+    pub fn new(begin: Vec<u8>, end: Vec<u8>) -> Self {
+        Self {
+            begin,
+            end,
+            strip: Vec::new(),
+        }
+    }
+
+    /// The bytes a [`KeyValueCursor`] over this span strips from its
+    /// continuations.
     pub fn continuation_prefix(&self) -> &[u8] {
-        &self.begin[..common_prefix_len(&self.begin, &self.end)]
+        &self.strip
     }
 
     /// The absolute key of a key position of a cursor over this span.
@@ -206,10 +215,7 @@ impl Table {
             before.extend_from_slice(&[0xff, 0xff]);
             let end = strinc(&prefix);
             (
-                Span {
-                    begin: prefix.clone(),
-                    end: end.clone(),
-                },
+                Span::new(prefix.clone(), end.clone()),
                 // The largest key before the range we can name, and the end
                 // bound itself, which is excluded.
                 vec![before, end],
@@ -217,7 +223,11 @@ impl Table {
         } else {
             let (begin, end) = subspace.range();
             (
-                Span { begin, end },
+                Span {
+                    begin,
+                    end,
+                    strip: prefix.clone(),
+                },
                 // `prefix` is right before `prefix ++ 0x00`, the inclusive begin;
                 // `prefix ++ 0xff` is the excluded end.
                 vec![
@@ -257,7 +267,7 @@ impl Table {
         // Clamped to the table: a group outside of it is an empty span.
         let begin = begin.max(self.span.begin.clone());
         let end = end.min(self.span.end.clone()).max(begin.clone());
-        Span { begin, end }
+        Span::new(begin, end)
     }
 
     /// Where the group after the one of `key` starts, `None` after the last
@@ -718,6 +728,7 @@ pub fn leaf<'t>(
 ) -> Result<KeyValueCursor<'t>, FdbBindingError> {
     Ok(
         KeyValueCursor::builder_range(span.begin.clone(), span.end.clone())
+            .strip_prefix(span.strip.clone())
             .reverse(reverse)
             .continuation(continuation.clone())
             .options(plan.options())

@@ -58,10 +58,7 @@ impl CursorWorkload {
 
     fn commons_span(&self) -> Span {
         let prefix = self.commons_prefix();
-        Span {
-            end: strinc(&prefix),
-            begin: prefix,
-        }
+        Span::new(prefix.clone(), strinc(&prefix))
     }
 
     fn slot_key(&self, slot: u16, kind: u8) -> Vec<u8> {
@@ -259,6 +256,7 @@ impl CursorWorkload {
                                     span.begin.clone(),
                                     span.end.clone(),
                                 )
+                                .strip_prefix(span.strip.clone())
                                 .reverse(reverse)
                                 .continuation(start.clone())
                                 .options(plan.options())
