@@ -15,6 +15,7 @@
 use foundationdb::cursor::*;
 use foundationdb::tuple::Subspace;
 use foundationdb::*;
+use std::num::NonZeroUsize;
 
 /// Drains `cursor`: its items, why it stopped, and where to resume.
 async fn drain<C: Cursor>(
@@ -38,7 +39,7 @@ async fn read_pages(
     readings: &Subspace,
     reverse: bool,
     budget: ClientBudget,
-    row_limit: usize,
+    row_limit: Option<NonZeroUsize>,
 ) -> Result<(), FdbBindingError> {
     let mut token = Continuation::Start.to_bytes();
     loop {
@@ -87,14 +88,21 @@ async fn run_example() -> Result<(), FdbBindingError> {
     .await?;
 
     println!("Forward, 5 rows per page:");
-    read_pages(&db, &readings, false, ClientBudget::default(), 5).await?;
+    read_pages(
+        &db,
+        &readings,
+        false,
+        ClientBudget::default(),
+        NonZeroUsize::new(5),
+    )
+    .await?;
 
     println!("Reverse, 4 key-values per transaction, no row limit:");
     let budget = ClientBudget {
         max_keys_values_fetched: Some(4),
         ..ClientBudget::default()
     };
-    read_pages(&db, &readings, true, budget, 0).await?;
+    read_pages(&db, &readings, true, budget, None).await?;
 
     db.run(|trx, _| {
         let readings = &readings;

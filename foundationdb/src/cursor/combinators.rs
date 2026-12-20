@@ -7,6 +7,8 @@
 
 //! Combinators that thread continuations.
 
+use std::num::NonZeroUsize;
+
 use super::{Continuation, Cursor, CursorResult, NoNextReason};
 use crate::FdbBindingError;
 
@@ -125,7 +127,8 @@ pub struct LimitRows<C> {
 }
 
 impl<C> LimitRows<C> {
-    pub(crate) fn new(inner: C, limit: usize) -> Self {
+    pub(crate) fn new(inner: C, limit: NonZeroUsize) -> Self {
+        let limit = limit.get();
         Self {
             inner,
             limit,
@@ -142,8 +145,7 @@ where
     type Item = C::Item;
 
     async fn next(&mut self) -> Result<CursorResult<C::Item>, FdbBindingError> {
-        if self.limit != 0
-            && self.returned >= self.limit
+        if self.returned >= self.limit
             && let Some(last) = &self.last
         {
             return Ok(CursorResult::stop(
@@ -155,7 +157,7 @@ where
         if let CursorResult::Next { continuation, .. } = &result {
             self.returned += 1;
             // Only the continuation of the last item is needed.
-            if self.limit != 0 && self.returned >= self.limit {
+            if self.returned >= self.limit {
                 self.last = Some(continuation.clone());
             }
         }

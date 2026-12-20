@@ -402,7 +402,7 @@ impl std::error::Error for ContinuationError {}
 
 impl From<ContinuationError> for FdbBindingError {
     fn from(e: ContinuationError) -> Self {
-        FdbBindingError::CustomError(Box::new(e))
+        FdbBindingError::ContinuationError(e)
     }
 }
 

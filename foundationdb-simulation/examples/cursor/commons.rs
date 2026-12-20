@@ -261,8 +261,8 @@ impl CursorWorkload {
                                 .continuation(start.clone())
                                 .options(plan.options())
                                 .build(trx)?
-                                .filter(|kv: &FdbValue| keeps_commons(kv.key()))
-                                .limit_rows(plan.wrap_limit);
+                                .filter(|kv: &FdbValue| keeps_commons(kv.key()));
+                                let filtered = limit_or_all(filtered, plan.wrap_limit);
                                 let mut cursor = scan.track(filtered);
                                 let drained =
                                     drain(&mut cursor, start, plan.cap, shared, what).await?;

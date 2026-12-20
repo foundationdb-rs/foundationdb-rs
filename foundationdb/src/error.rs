@@ -121,6 +121,11 @@ pub enum FdbBindingError {
     /// The client-side budget of the transaction attempt was exceeded, as
     /// reported by [`crate::Transaction::check_client_budget`]
     ClientBudgetExceeded(BudgetExceeded),
+    /// A cursor continuation could not be decoded, or does not belong to the
+    /// cursor it was given to
+    ContinuationError(crate::cursor::ContinuationError),
+    /// A page was refused by [`crate::cursor::ScanState::advance`]
+    ScanError(crate::cursor::ScanError),
     #[cfg(feature = "recipes-leader-election")]
     /// Leader election specific error
     LeaderElectionError(crate::recipes::leader_election::LeaderElectionError),
@@ -214,6 +219,8 @@ impl Debug for FdbBindingError {
             }
             FdbBindingError::CustomError(err) => write!(f, "{err:?}"),
             FdbBindingError::ClientBudgetExceeded(err) => write!(f, "{err}"),
+            FdbBindingError::ContinuationError(err) => write!(f, "{err}"),
+            FdbBindingError::ScanError(err) => write!(f, "{err}"),
             #[cfg(feature = "recipes-leader-election")]
             FdbBindingError::LeaderElectionError(err) => write!(f, "{err:?}"),
         }
@@ -235,6 +242,8 @@ impl std::error::Error for FdbBindingError {
             Self::PackError(e) => Some(e),
             Self::CustomError(e) => Some(e.as_ref()),
             Self::ClientBudgetExceeded(e) => Some(e),
+            Self::ContinuationError(e) => Some(e),
+            Self::ScanError(e) => Some(e),
             Self::ReferenceToTransactionKept => None,
             Self::UserVersionExhausted => None,
             #[cfg(feature = "recipes-leader-election")]

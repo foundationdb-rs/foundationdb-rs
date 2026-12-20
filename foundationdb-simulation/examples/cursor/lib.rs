@@ -114,8 +114,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use foundationdb::cursor::{
-    Chained, Continuation, ContinuationCodec, CursorExt, KeyValueCursor, NoNextReason, Page,
-    ScanError, ScanState,
+    BoxCursor, Chained, Continuation, ContinuationCodec, CursorExt, KeyValueCursor, NoNextReason,
+    Page, ScanError, ScanState,
 };
 use foundationdb::env::Clock;
 use foundationdb::future::FdbValue;
@@ -127,10 +127,11 @@ use foundationdb_simulation::{
     details, register_workload,
 };
 use futures_util::TryStreamExt;
+use std::num::NonZeroUsize;
 
 use support::{
     Codec, PagePlan, PageReads, Shared, Span, Stats, Table, amount, bump, check_budget,
-    check_kv_page, check_page, drain, hex, hex_list, keys_in, leaf, merge, read_span,
+    check_kv_page, check_page, drain, hex, hex_list, keys_in, leaf, limit_or_all, merge, read_span,
     reason_counter, through_token,
 };
 

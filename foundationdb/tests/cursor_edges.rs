@@ -14,6 +14,7 @@ use foundationdb::cursor::*;
 use foundationdb::future::FdbValue;
 use foundationdb::options::StreamingMode;
 use foundationdb::*;
+use std::num::NonZeroUsize;
 
 mod common;
 
@@ -398,7 +399,7 @@ async fn kv_random_paging_matches_model() -> Result<(), FdbBindingError> {
             let cursor = KeyValueCursor::builder_range(begin.clone(), end.clone())
                 .reverse(reverse)
                 .continuation(start.clone())
-                .row_limit(row_limit)
+                .row_limit(NonZeroUsize::new(row_limit))
                 .mode(mode)
                 .target_bytes(target_bytes)
                 .snapshot(snapshot)
@@ -564,7 +565,8 @@ async fn scan_state_page_of_reversed_clone_is_refused() -> Result<(), FdbBinding
     let mut forward = ScanState::range(prefix.clone(), end.clone());
     let backward = forward.clone().reverse(true);
     let trx = db.create_trx()?;
-    let mut cursor = backward.cursor_with(&trx, CursorOptions::default().row_limit(1))?;
+    let mut cursor =
+        backward.cursor_with(&trx, CursorOptions::default().row_limit(NonZeroUsize::MIN))?;
     assert!(cursor.try_next().await?.is_some());
     let page = cursor.into_page();
     let accepted = forward.advance(page);
@@ -704,7 +706,7 @@ async fn single_child_combinators_resume() -> Result<(), FdbBindingError> {
             .map(move |kv: FdbValue| kv.key()[plen])
             .filter(|i| i % 2 == 0)
             .map_while(|i| (i < 25).then_some(i))
-            .limit_rows(2);
+            .limit_rows(nz(2));
         let (items, reason, stop) = drain(cursor).await?;
         seen.extend(items.into_iter().map(|(v, _)| v));
         if reason.is_source_exhausted() {
@@ -768,4 +770,8 @@ async fn budget_pages_are_not_starved() -> Result<(), FdbBindingError> {
         items.len()
     );
     clear_prefix(&db, &prefix).await
+}
+
+fn nz(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).expect("a limit is never zero")
 }

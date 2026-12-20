@@ -17,6 +17,7 @@
 use foundationdb::cursor::{NoNextReason, ScanState};
 use foundationdb::tuple::Subspace;
 use foundationdb::*;
+use std::num::NonZeroUsize;
 
 const ROWS: i64 = 1000;
 
@@ -104,7 +105,7 @@ async fn purge(
         None => ScanState::new(events),
     };
 
-    let options = cursor::CursorOptions::default().row_limit(100);
+    let options = cursor::CursorOptions::default().row_limit(NonZeroUsize::new(100));
     for _ in 0..max_pages {
         if scan.is_exhausted() {
             break;

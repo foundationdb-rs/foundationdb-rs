@@ -64,6 +64,12 @@
 //!    budget with [`budget_stop`], and can size its reads with
 //!    [`Transaction::client_read_allowance`](crate::Transaction::client_read_allowance).
 //!
+//! Children whose shape is only known at run time (a merge of as many index
+//! ranges as the query names) become one type with [`CursorExt::boxed`]. A
+//! token that does not decode, or does not fit the cursor, is a
+//! [`ContinuationError`]; return it with `?`, it becomes
+//! [`FdbBindingError::ContinuationError`].
+//!
 //! `examples/cursor_join.rs` writes one this way: the join of two index
 //! ranges on the id, paged across transactions with [`ScanState::track`].
 //!
@@ -134,7 +140,10 @@ mod continuation;
 mod kv;
 mod scan;
 
+use std::fmt;
 use std::future::Future;
+use std::num::NonZeroUsize;
+use std::pin::Pin;
 
 use futures::Stream;
 
@@ -541,7 +550,7 @@ pub trait CursorExt: Cursor + Sized {
     }
 
     /// Stops with [`ReturnLimitReached`](NoNextReason::ReturnLimitReached) after
-    /// `limit` items, `0` meaning unlimited.
+    /// `limit` items.
     ///
     /// The limit is not part of the continuation: when resuming, choose the
     /// limit of the new page again.
@@ -552,7 +561,7 @@ pub trait CursorExt: Cursor + Sized {
     /// out:    k1  k2  | ReturnLimitReached, continuation At(k2)
     /// ```
     ///
-    fn limit_rows(self, limit: usize) -> LimitRows<Self> {
+    fn limit_rows(self, limit: NonZeroUsize) -> LimitRows<Self> {
         LimitRows::new(self, limit)
     }
 
@@ -607,9 +616,55 @@ pub trait CursorExt: Cursor + Sized {
             }
         })
     }
+
+    /// Erases the type of the cursor, so that cursors of different shapes,
+    /// such as the children of a merge chosen at run time, are one type.
+    /// Each step then costs one allocation.
+    fn boxed<'a>(self) -> BoxCursor<'a, Self::Item>
+    where
+        Self: Send + 'a,
+    {
+        BoxCursor {
+            inner: Box::new(self),
+        }
+    }
 }
 
 impl<C: Cursor> CursorExt for C {}
+
+type BoxedNext<'a, T> =
+    Pin<Box<dyn Future<Output = Result<CursorResult<T>, FdbBindingError>> + Send + 'a>>;
+
+/// [`Cursor::next`] behind a vtable: `Cursor` itself returns an anonymous
+/// future, so it cannot be a trait object.
+trait DynCursor<T>: Send {
+    fn next_boxed(&mut self) -> BoxedNext<'_, T>;
+}
+
+impl<C: Cursor + Send> DynCursor<C::Item> for C {
+    fn next_boxed(&mut self) -> BoxedNext<'_, C::Item> {
+        Box::pin(self.next())
+    }
+}
+
+/// A cursor of any type yielding `T`, see [`CursorExt::boxed`].
+pub struct BoxCursor<'a, T> {
+    inner: Box<dyn DynCursor<T> + 'a>,
+}
+
+impl<T> fmt::Debug for BoxCursor<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BoxCursor").finish_non_exhaustive()
+    }
+}
+
+impl<T> Cursor for BoxCursor<'_, T> {
+    type Item = T;
+
+    fn next(&mut self) -> impl Future<Output = Result<CursorResult<T>, FdbBindingError>> + Send {
+        self.inner.next_boxed()
+    }
+}
 
 /// What [`CursorExt::collect`] read: the items, why the cursor stopped, and
 /// where to resume.

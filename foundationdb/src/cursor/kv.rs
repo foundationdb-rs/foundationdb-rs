@@ -12,6 +12,8 @@ use foundationdb_tuple::Subspace;
 use super::scan::Page;
 use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, StickyStop};
 use crate::future::{FdbValue, FdbValuesIter};
+use std::num::NonZeroUsize;
+
 use crate::options::StreamingMode;
 use crate::{BudgetExceeded, BudgetKind, FdbBindingError, KeySelector, RangeOption, Transaction};
 
@@ -21,7 +23,7 @@ use crate::{BudgetExceeded, BudgetKind, FdbBindingError, KeySelector, RangeOptio
 pub struct CursorOptions {
     snapshot: bool,
     mode: StreamingMode,
-    row_limit: usize,
+    row_limit: Option<NonZeroUsize>,
     target_bytes: usize,
     fail_on_limit: bool,
 }
@@ -31,7 +33,7 @@ impl Default for CursorOptions {
         Self {
             snapshot: false,
             mode: StreamingMode::Iterator,
-            row_limit: 0,
+            row_limit: None,
             target_bytes: 0,
             fail_on_limit: false,
         }
@@ -57,10 +59,12 @@ impl CursorOptions {
     }
 
     /// Stop with [`ReturnLimitReached`](NoNextReason::ReturnLimitReached) after
-    /// this many items, `0` (the default) meaning unlimited.
+    /// this many items. `None`, the default, means no limit. A limit is never
+    /// zero: `row_limit(NonZeroUsize::new(n))` reads "no limit" for `n == 0`
+    /// explicitly, where a plain `0` would hide it.
     #[must_use]
-    pub fn row_limit(mut self, row_limit: usize) -> Self {
-        self.row_limit = row_limit;
+    pub fn row_limit(mut self, row_limit: impl Into<Option<NonZeroUsize>>) -> Self {
+        self.row_limit = row_limit.into();
         self
     }
 
@@ -150,7 +154,7 @@ impl KeyValueCursorBuilder {
 
     /// See [`CursorOptions::row_limit`].
     #[must_use]
-    pub fn row_limit(mut self, row_limit: usize) -> Self {
+    pub fn row_limit(mut self, row_limit: impl Into<Option<NonZeroUsize>>) -> Self {
         self.options = self.options.row_limit(row_limit);
         self
     }
@@ -281,6 +285,7 @@ impl KeyValueCursorBuilder {
 /// ```no_run
 /// # use foundationdb::*;
 /// # use foundationdb::cursor::*;
+/// # use std::num::NonZeroUsize;
 /// # use foundationdb::tuple::Subspace;
 /// # async fn example(db: &Database, token: Continuation) -> Result<(), FdbBindingError> {
 /// let subspace = Subspace::from("users");
@@ -290,7 +295,7 @@ impl KeyValueCursorBuilder {
 ///         async move {
 ///             let mut cursor = KeyValueCursor::builder(subspace)
 ///                 .continuation(token.clone())
-///                 .row_limit(100)
+///                 .row_limit(NonZeroUsize::new(100))
 ///                 .build(&trx)?;
 ///             let mut rows = Vec::new();
 ///             loop {
@@ -437,7 +442,7 @@ impl KeyValueCursor<'_> {
             return Ok(stop);
         }
         loop {
-            let row_limit = self.options.row_limit;
+            let row_limit = self.options.row_limit.map_or(0, NonZeroUsize::get);
             if row_limit != 0 && self.returned >= row_limit {
                 return Ok(self.halt(NoNextReason::ReturnLimitReached));
             }

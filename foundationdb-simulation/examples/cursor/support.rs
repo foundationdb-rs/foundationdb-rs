@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use foundationdb::cursor::{
-    Continuation, ContinuationCodec, ContinuationError, Cursor, CursorOptions, CursorResult,
-    DefaultCodec, KeyValueCursor, NoNextReason, Page,
+    BoxCursor, Continuation, ContinuationCodec, ContinuationError, Cursor, CursorExt,
+    CursorOptions, CursorResult, DefaultCodec, KeyValueCursor, NoNextReason, Page,
 };
 use foundationdb::env::Clock;
 use foundationdb::future::FdbValue;
@@ -22,6 +22,7 @@ use foundationdb::{
     UsageSnapshot,
 };
 use futures_util::TryStreamExt;
+use std::num::NonZeroUsize;
 
 /// Coverage and outcome counters, by name. A `BTreeMap` so that iterating it
 /// (metrics, traces) is deterministic.
@@ -327,7 +328,7 @@ impl PagePlan {
         CursorOptions::default()
             .snapshot(self.snapshot)
             .mode(self.mode)
-            .row_limit(self.row_limit)
+            .row_limit(NonZeroUsize::new(self.row_limit))
             .target_bytes(self.target_bytes)
     }
 
@@ -748,4 +749,16 @@ pub async fn read_span(
         .iter()
         .map(|kv| (kv.key().to_vec(), kv.value().to_vec()))
         .collect())
+}
+
+/// `limit_rows(limit)`, or the cursor as it is for a limit of 0.
+pub fn limit_or_all<'a, C>(cursor: C, limit: usize) -> BoxCursor<'a, C::Item>
+where
+    C: Cursor + Send + 'a,
+    C::Item: 'a,
+{
+    match NonZeroUsize::new(limit) {
+        Some(limit) => cursor.limit_rows(limit).boxed(),
+        None => cursor.boxed(),
+    }
 }

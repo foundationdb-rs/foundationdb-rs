@@ -99,6 +99,7 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 /// ```no_run
 /// # use foundationdb::*;
 /// # use foundationdb::cursor::*;
+/// # use std::num::NonZeroUsize;
 /// # use foundationdb::future::FdbValue;
 /// # use foundationdb::tuple::Subspace;
 /// # async fn example(db: &Database) -> Result<(), FdbBindingError> {
@@ -111,7 +112,7 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 ///             async move {
 ///                 let errors = KeyValueCursor::builder(logs)
 ///                     .continuation(scan.continuation().clone())
-///                     .row_limit(100)
+///                     .row_limit(NonZeroUsize::new(100))
 ///                     .build(&trx)?
 ///                     .filter(|kv: &FdbValue| kv.value() == b"ERROR");
 ///                 let mut cursor = scan.track(errors);
@@ -466,6 +467,7 @@ impl Page {
 
 /// A [`Page`] could not be applied to a [`ScanState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScanError {
     /// The page comes from another scan.
     ForeignPage,
@@ -489,6 +491,6 @@ impl std::error::Error for ScanError {}
 
 impl From<ScanError> for FdbBindingError {
     fn from(e: ScanError) -> Self {
-        FdbBindingError::CustomError(Box::new(e))
+        FdbBindingError::ScanError(e)
     }
 }

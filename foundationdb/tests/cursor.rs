@@ -7,6 +7,7 @@
 
 //! Cursors, combinators and multi-transaction scans, against a live cluster.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -76,7 +77,7 @@ macro_rules! paged {
             assert!(pages < 1000, "no progress");
             let $trx = $db.create_trx()?;
             let $cont = Continuation::from_bytes(&token)?;
-            let cursor = ($build).limit_rows($limit);
+            let cursor = ($build).limit_rows(nz($limit));
             let (items, reason, continuation) = drain(cursor).await?;
             keys.extend(items.iter().map(|kv| kv.key().to_vec()));
             if reason == NoNextReason::SourceExhausted {
@@ -114,7 +115,7 @@ async fn scans_forward_and_reverse() -> Result<(), FdbBindingError> {
 
     // A stopped cursor keeps returning the same stop.
     let mut cursor = KeyValueCursor::builder(&subspace)
-        .row_limit(1)
+        .row_limit(NonZeroUsize::MIN)
         .build(&trx)?;
     assert!(matches!(cursor.next().await?, CursorResult::Next { .. }));
     let stop = cursor.next().await?;
@@ -459,7 +460,7 @@ async fn a_range_whose_end_moves_resumes_exactly() -> Result<(), FdbBindingError
 
     let trx = db.create_trx()?;
     let first = KeyValueCursor::builder_range(bound(b"k1"), bound(b"k19"))
-        .row_limit(2)
+        .row_limit(nz(2))
         .build(&trx)?
         .map(|kv: FdbValue| kv.key()[prefix.len()..].to_vec())
         .collect()
@@ -575,7 +576,7 @@ async fn scan_state_tracks_any_cursor() -> Result<(), FdbBindingError> {
 
     // `collect`: items, reason and where to resume.
     let collected = KeyValueCursor::builder(&subspace)
-        .row_limit(5)
+        .row_limit(nz(5))
         .build(&trx)?
         .map(|kv: FdbValue| index(&subspace, &kv))
         .collect()
@@ -618,7 +619,7 @@ async fn tokens_through_a_custom_codec() -> Result<(), FdbBindingError> {
         let cursor = KeyValueCursor::builder(&parents)
             .continuation(codec.decode(&token)?)
             .build(&trx)?
-            .limit_rows(2);
+            .limit_rows(nz(2));
         let (items, reason, continuation) = drain(cursor).await?;
         count += items.len();
         if reason.is_source_exhausted() {
@@ -696,7 +697,7 @@ async fn chained_cursor_skip_scan() -> Result<(), FdbBindingError> {
             |group: &String| group.as_bytes().to_vec(),
             move |previous| next_group(trx, subspace, previous),
         )?
-        .limit_rows(1);
+        .limit_rows(NonZeroUsize::MIN);
         let (items, reason, continuation) = drain(cursor).await?;
         groups.extend(items);
         if reason.is_source_exhausted() {
@@ -728,4 +729,85 @@ async fn chained_cursor_skip_scan() -> Result<(), FdbBindingError> {
     assert_eq!(continuation, Continuation::At(b"a".to_vec()));
 
     cleanup(&db, &subspace).await
+}
+
+/// Cursors of different shapes become one type through `boxed`, and still
+/// resume from their own continuations.
+#[tokio::test]
+async fn boxed_cursors_of_different_shapes() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "boxed", 6).await?;
+    let trx = db.create_trx()?;
+    let even = |kv: &FdbValue| {
+        subspace
+            .unpack::<(i64,)>(kv.key())
+            .is_ok_and(|(i,)| i % 2 == 0)
+    };
+    let cursors: Vec<BoxCursor<'_, FdbValue>> = vec![
+        KeyValueCursor::builder(&subspace).build(&trx)?.boxed(),
+        KeyValueCursor::builder(&subspace)
+            .build(&trx)?
+            .filter(even)
+            .limit_rows(nz(2))
+            .boxed(),
+    ];
+    let mut counts = Vec::new();
+    for cursor in cursors {
+        let (items, _, _) = drain(cursor).await?;
+        counts.push(items.len());
+    }
+    assert_eq!(counts, vec![6, 2]);
+
+    let (_, reason, at) = drain(
+        KeyValueCursor::builder(&subspace)
+            .row_limit(nz(4))
+            .build(&trx)?
+            .boxed(),
+    )
+    .await?;
+    assert_eq!(reason, NoNextReason::ReturnLimitReached);
+    let (rest, reason, _) = drain(
+        KeyValueCursor::builder(&subspace)
+            .continuation(at)
+            .build(&trx)?
+            .boxed(),
+    )
+    .await?;
+    assert_eq!((rest.len(), reason), (2, NoNextReason::SourceExhausted));
+    cleanup(&db, &subspace).await
+}
+
+/// A bad token reaches the caller as its own error variant, not a boxed one.
+#[tokio::test]
+async fn bad_tokens_are_a_typed_error() -> Result<(), FdbBindingError> {
+    let decode = || -> Result<Continuation, FdbBindingError> {
+        Ok(Continuation::from_bytes(b"not a token")?)
+    };
+    assert!(matches!(
+        decode(),
+        Err(FdbBindingError::ContinuationError(_))
+    ));
+
+    let db = common::database().await?;
+    let subspace = fill(&db, "bad-token", 1).await?;
+    let trx = db.create_trx()?;
+    let outside = Continuation::At(b"\xff\xff outside".to_vec());
+    let built = KeyValueCursor::builder(&subspace)
+        .continuation(outside)
+        .build(&trx)
+        .map(|_| ())
+        .map_err(FdbBindingError::from);
+    assert!(matches!(built, Err(FdbBindingError::ContinuationError(_))));
+
+    let mut scan = ScanState::new(&subspace);
+    let page = ScanState::new(&subspace).cursor(&trx)?.into_page();
+    assert!(matches!(
+        scan.advance(page).map_err(FdbBindingError::from),
+        Err(FdbBindingError::ScanError(ScanError::ForeignPage))
+    ));
+    cleanup(&db, &subspace).await
+}
+
+fn nz(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).expect("a limit is never zero")
 }

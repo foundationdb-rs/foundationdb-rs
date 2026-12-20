@@ -20,6 +20,7 @@ use foundationdb::future::FdbValue;
 use foundationdb::tuple::Subspace;
 use foundationdb::*;
 use futures::TryStreamExt;
+use std::num::NonZeroUsize;
 
 /// Drains `cursor`: its items, why it stopped, and where to resume.
 async fn drain<C: Cursor>(
@@ -43,7 +44,7 @@ async fn page(
     db: &Database,
     log: &Subspace,
     continuation: &Continuation,
-    rows: usize,
+    rows: NonZeroUsize,
 ) -> Result<(Vec<(i64, String)>, NoNextReason, Continuation), FdbBindingError> {
     db.run(|trx, _| async move {
         let mut cursor = KeyValueCursor::builder(log)
@@ -89,7 +90,13 @@ async fn run_example() -> Result<(), FdbBindingError> {
     println!("Errors and warnings before the STOP marker, 3 per page:");
     let mut continuation = Continuation::Start;
     loop {
-        let (rows, reason, next) = page(&db, &log, &continuation, 3).await?;
+        let (rows, reason, next) = page(
+            &db,
+            &log,
+            &continuation,
+            NonZeroUsize::new(3).expect("not zero"),
+        )
+        .await?;
         println!("  {rows:?}, stopped by {reason:?}");
         if reason.is_source_exhausted() {
             break;

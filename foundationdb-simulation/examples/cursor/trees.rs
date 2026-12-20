@@ -50,7 +50,6 @@
 
 use super::*;
 use foundationdb::cursor::{Cursor, CursorResult};
-use futures_util::future::BoxFuture;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use support::Drained;
@@ -439,29 +438,11 @@ fn eval(tree: &Tree, forest: &Forest) -> Vec<Item> {
 
 type ItemResult = Result<CursorResult<Item>, FdbBindingError>;
 
-/// Object-safe cursors, so that a tree of any shape is one type.
-trait DynCursor: Send {
-    fn next_dyn(&mut self) -> BoxFuture<'_, ItemResult>;
-}
-
-impl<C: Cursor<Item = Item> + Send> DynCursor for C {
-    fn next_dyn(&mut self) -> BoxFuture<'_, ItemResult> {
-        Box::pin(self.next())
-    }
-}
-
-struct Dyn<'t>(Box<dyn DynCursor + 't>);
-
-impl Cursor for Dyn<'_> {
-    type Item = Item;
-
-    async fn next(&mut self) -> ItemResult {
-        self.0.next_dyn().await
-    }
-}
+/// A tree of any shape is one type: the library's boxed cursor.
+type Dyn<'t> = BoxCursor<'t, Item>;
 
 fn dyn_cursor<'t>(cursor: impl Cursor<Item = Item> + Send + 't) -> Dyn<'t> {
-    Dyn(Box::new(cursor))
+    cursor.boxed()
 }
 
 /// What building a tree needs, borrowed for the transaction.
@@ -564,7 +545,9 @@ impl<'t> Build<'t> {
                     .reverse(*dir == Dir::Desc)
                     .continuation(continuation.clone())
                     .options(match *limit {
-                        limit if limit != 0 && this.limits => plan.options().row_limit(limit),
+                        limit if limit != 0 && this.limits => {
+                            plan.options().row_limit(NonZeroUsize::new(limit))
+                        }
                         _ => plan.options(),
                     })
                     .build(trx)?;
@@ -639,11 +622,11 @@ impl<'t> Build<'t> {
                         .map_while(move |item: Item| (item.slot != stop).then_some(item)),
                 )
             }
-            // Without `limits`, a row limit is a pass-through (`limit_rows(0)`):
-            // one pass then gives every item, as the reference evaluator does.
+            // Without `limits`, a row limit is a pass-through: one pass then
+            // gives every item, as the reference evaluator does.
             Tree::LimitRows { inner, limit } => {
                 let limit = if this.limits { *limit } else { 0 };
-                dyn_cursor(this.tree(inner, continuation)?.limit_rows(limit))
+                limit_or_all(this.tree(inner, continuation)?, limit)
             }
         })
     }
@@ -963,7 +946,7 @@ impl CursorWorkload {
                         shared,
                         limits: true,
                     };
-                    let mut cursor = build.tree(tree, &token)?.limit_rows(plan.wrap_limit);
+                    let mut cursor = limit_or_all(build.tree(tree, &token)?, plan.wrap_limit);
                     let drained = drain(
                         &mut cursor,
                         &token,
