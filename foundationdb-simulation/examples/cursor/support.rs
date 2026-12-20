@@ -245,17 +245,9 @@ impl Table {
         &key[self.prefix.len()..]
     }
 
-    pub fn rows(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
-        self.model
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
-    }
-
     /// The range of the keys of this table that belong to the group of
     /// `suffix`: the keys whose suffix starts with the same byte (the keys
-    /// with an empty suffix are their own group). Used as the inner range of
-    /// a flat map, and by the skip scan.
+    /// with an empty suffix are their own group). Used by the skip scan.
     pub fn group_span(&self, suffix: &[u8]) -> Span {
         let (begin, end) = match suffix.first() {
             None => (self.prefix.clone(), self.key(&[0x00])),
@@ -302,7 +294,7 @@ pub struct PagePlan {
     /// The closure stops reading after this many items, before the cursor
     /// stops by itself.
     pub cap: usize,
-    /// `limit_rows` put on top of a combinator pipeline, 0 for none.
+    /// `limit_rows` put on top of a cursor pipeline, 0 for none.
     pub wrap_limit: usize,
 }
 
@@ -351,6 +343,8 @@ impl PagePlan {
             NoNextReason::TimeLimitReached => self.time.is_some(),
             NoNextReason::ScanLimitReached => self.max_kv.is_some(),
             NoNextReason::ByteLimitReached => self.max_bytes.is_some(),
+            // A reason added after this workload: never expected.
+            _ => false,
         }
     }
 }
@@ -363,6 +357,7 @@ pub fn reason_counter(reason: Option<NoNextReason>) -> &'static str {
         Some(NoNextReason::TimeLimitReached) => "stop_time_limit",
         Some(NoNextReason::ScanLimitReached) => "stop_scan_limit",
         Some(NoNextReason::ByteLimitReached) => "stop_byte_limit",
+        Some(_) => "stop_unknown",
     }
 }
 
@@ -669,6 +664,8 @@ pub fn check_budget(
             }
             NoNextReason::TimeLimitReached => plan.time.is_some(),
             NoNextReason::SourceExhausted => true,
+            // A reason this workload does not know is reported as a violation.
+            _ => false,
         };
         if !reached {
             shared.violation(format!(
@@ -740,30 +737,4 @@ pub async fn read_span(
         .iter()
         .map(|kv| (kv.key().to_vec(), kv.value().to_vec()))
         .collect())
-}
-
-/// The comparison key of an ordered merge: the suffix of the key, in the
-/// direction of the scan. Children of a merge must return their items in the
-/// order of the comparison key, so a reverse scan compares in reverse.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MergeKey {
-    pub suffix: Vec<u8>,
-    pub reverse: bool,
-}
-
-impl Ord for MergeKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        let forward = self.suffix.cmp(&other.suffix);
-        if self.reverse {
-            forward.reverse()
-        } else {
-            forward
-        }
-    }
-}
-
-impl PartialOrd for MergeKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
 }

@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use foundationdb_tuple::Subspace;
 
 use super::kv::{CursorOptions, KeyValueCursor};
-use super::{Continuation, ContinuationCodec, ContinuationError, NoNextReason};
+use super::{
+    Continuation, ContinuationCodec, ContinuationError, Cursor, CursorResult, NoNextReason,
+};
 use crate::{FdbBindingError, Transaction};
 
 /// Gives each [`ScanState`] an identity, so a page of one scan cannot advance
@@ -86,6 +88,47 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 ///   [`KeyValueCursor::continuation`] in the same transaction and starts from
 ///   that checkpoint instead.
 ///
+/// # Any cursor
+///
+/// A scan of another cursor (a filtered or mapped scan, a combinator of your
+/// own, a [`Chained`](super::Chained) skip scan) starts from
+/// [`ScanState::from_start`]: it holds no range. Build the cursor from
+/// [`continuation`](Self::continuation) and wrap it with
+/// [`track`](Self::track), whose [`Tracked::into_page`] gives the page:
+///
+/// ```no_run
+/// # use foundationdb::*;
+/// # use foundationdb::cursor::*;
+/// # use foundationdb::future::FdbValue;
+/// # use foundationdb::tuple::Subspace;
+/// # async fn example(db: &Database) -> Result<(), FdbBindingError> {
+/// let logs = Subspace::from("logs");
+/// let mut scan = ScanState::from_start();
+/// while !scan.is_exhausted() {
+///     let (page, errors) = db
+///         .run(|trx, _| {
+///             let (scan, logs) = (&scan, &logs);
+///             async move {
+///                 let errors = KeyValueCursor::builder(logs)
+///                     .continuation(scan.continuation().clone())
+///                     .row_limit(100)
+///                     .build(&trx)?
+///                     .filter(|kv: &FdbValue| kv.value() == b"ERROR");
+///                 let mut cursor = scan.track(errors);
+///                 let mut keys = Vec::new();
+///                 while let Some(kv) = cursor.try_next().await? {
+///                     keys.push(kv.key().to_vec());
+///                 }
+///                 Ok::<_, FdbBindingError>((cursor.into_page(), keys))
+///             }
+///         })
+///         .await?;
+///     scan.advance(page)?;
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
 /// Range and direction live here, so the pages of a scan cannot be applied to
 /// a scan over another range or in the other direction: a clone, and a state
 /// whose direction or continuation was set again, are new scans whose pages
@@ -98,8 +141,8 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScanState {
     id: u64,
-    begin: Vec<u8>,
-    end: Vec<u8>,
+    /// `None` for a scan of any cursor, see [`ScanState::from_start`].
+    range: Option<(Vec<u8>, Vec<u8>)>,
     reverse: bool,
     continuation: Continuation,
 }
@@ -114,8 +157,7 @@ impl Clone for ScanState {
     fn clone(&self) -> Self {
         Self {
             id: next_scan_id(),
-            begin: self.begin.clone(),
-            end: self.end.clone(),
+            range: self.range.clone(),
             reverse: self.reverse,
             continuation: self.continuation.clone(),
         }
@@ -134,10 +176,36 @@ impl ScanState {
     pub fn range(begin: impl Into<Vec<u8>>, end: impl Into<Vec<u8>>) -> Self {
         Self {
             id: next_scan_id(),
-            begin: begin.into(),
-            end: end.into(),
+            range: Some((begin.into(), end.into())),
             reverse: false,
             continuation: Continuation::Start,
+        }
+    }
+
+    /// A scan of any cursor, from the start: it holds no range, so
+    /// [`cursor`](Self::cursor) refuses it. Build the cursor from
+    /// [`continuation`](Self::continuation) and [`track`](Self::track) it.
+    /// Resume with [`with_continuation`](Self::with_continuation).
+    #[must_use]
+    pub fn from_start() -> Self {
+        Self {
+            id: next_scan_id(),
+            range: None,
+            reverse: false,
+            continuation: Continuation::Start,
+        }
+    }
+
+    /// Wraps a cursor built from [`continuation`](Self::continuation), so that
+    /// its progress can be returned as a [`Page`] of this scan.
+    pub fn track<C: Cursor>(&self, cursor: C) -> Tracked<C> {
+        Tracked {
+            inner: cursor,
+            scan_id: self.id,
+            start: self.continuation.clone(),
+            last: self.continuation.clone(),
+            stopped: None,
+            items: 0,
         }
     }
 
@@ -207,7 +275,8 @@ impl ScanState {
     ///
     /// # Errors
     ///
-    /// When the committed continuation does not belong to the range.
+    /// When the committed continuation does not belong to the range, or the
+    /// scan has no range ([`ScanState::from_start`]).
     pub fn cursor<'t>(
         &self,
         trx: &'t Transaction,
@@ -219,13 +288,19 @@ impl ScanState {
     ///
     /// # Errors
     ///
-    /// When the committed continuation does not belong to the range.
+    /// When the committed continuation does not belong to the range, or the
+    /// scan has no range ([`ScanState::from_start`]).
     pub fn cursor_with<'t>(
         &self,
         trx: &'t Transaction,
         options: CursorOptions,
     ) -> Result<KeyValueCursor<'t>, ContinuationError> {
-        KeyValueCursor::builder_range(self.begin.clone(), self.end.clone())
+        let Some((begin, end)) = &self.range else {
+            return Err(ContinuationError::new(
+                "this scan has no key range: build the cursor from its continuation and track it",
+            ));
+        };
+        KeyValueCursor::builder_range(begin.clone(), end.clone())
             .reverse(self.reverse)
             .continuation(self.continuation.clone())
             .options(options)
@@ -256,6 +331,87 @@ impl ScanState {
 ///
 /// It is applied to its [`ScanState`] with [`ScanState::advance`], only after
 /// the transaction committed.
+/// A cursor whose progress becomes a [`Page`] of a [`ScanState`], see
+/// [`ScanState::track`].
+#[derive(Debug)]
+pub struct Tracked<C> {
+    inner: C,
+    scan_id: u64,
+    start: Continuation,
+    /// The continuation of the last item handed out, or the start.
+    last: Continuation,
+    stopped: Option<(NoNextReason, Continuation)>,
+    items: usize,
+}
+
+impl<C: Cursor + Send> Tracked<C> {
+    /// The next item, `None` once the cursor stopped. The reason is then in
+    /// [`stop_reason`](Self::stop_reason), and in the [`Page`].
+    ///
+    /// # Errors
+    ///
+    /// When the cursor fails.
+    pub async fn try_next(&mut self) -> Result<Option<C::Item>, FdbBindingError> {
+        match self.next().await? {
+            CursorResult::Next { value, .. } => Ok(Some(value)),
+            CursorResult::Stop { .. } => Ok(None),
+        }
+    }
+
+    /// The continuation of the last item handed out, or the starting one
+    /// before any. Once the cursor stopped, the continuation of the stop.
+    #[must_use]
+    pub fn continuation(&self) -> &Continuation {
+        self.stopped
+            .as_ref()
+            .map_or(&self.last, |(_, continuation)| continuation)
+    }
+
+    /// Why the cursor stopped, `None` while it may still return items.
+    #[must_use]
+    pub fn stop_reason(&self) -> Option<NoNextReason> {
+        self.stopped.as_ref().map(|(reason, _)| *reason)
+    }
+
+    /// The progress of the cursor: where it started, the continuation of the
+    /// last item handed out, and the stop reason if it stopped. Give it to
+    /// [`ScanState::advance`] once the run succeeded.
+    pub fn into_page(self) -> Page {
+        let (end, reason) = (self.continuation().clone(), self.stop_reason());
+        Page {
+            scan_id: Some(self.scan_id),
+            start: self.start,
+            end,
+            reason,
+            items: self.items,
+        }
+    }
+}
+
+impl<C> Cursor for Tracked<C>
+where
+    C: Cursor + Send,
+{
+    type Item = C::Item;
+
+    async fn next(&mut self) -> Result<CursorResult<C::Item>, FdbBindingError> {
+        let result = self.inner.next().await?;
+        match &result {
+            CursorResult::Next { continuation, .. } => {
+                self.items += 1;
+                self.last.clone_from(continuation);
+            }
+            CursorResult::Stop {
+                reason,
+                continuation,
+            } => self.stopped = Some((*reason, continuation.clone())),
+        }
+        Ok(result)
+    }
+}
+
+/// The progress of one cursor of a [`ScanState`] in one transaction, from
+/// [`KeyValueCursor::into_page`] or [`Tracked::into_page`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "a page does nothing until it is applied with ScanState::advance"]
 pub struct Page {

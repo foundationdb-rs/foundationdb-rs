@@ -10,7 +10,7 @@
 use std::future::Future;
 
 use super::{
-    Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, Stopped, reason_of,
+    Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, StickyStop, budget_stop,
 };
 use crate::{FdbBindingError, Transaction};
 
@@ -47,7 +47,7 @@ pub struct Chained<'t, T, G, E> {
     encode: E,
     last: Option<T>,
     steps: usize,
-    stopped: Stopped,
+    stopped: StickyStop,
 }
 
 impl<'t, T, G, E, Fut> Chained<'t, T, G, E>
@@ -86,7 +86,7 @@ where
             encode,
             last,
             steps: 0,
-            stopped: Stopped::exhausted_if(continuation.is_end()),
+            stopped: StickyStop::exhausted_if(continuation.is_end()),
         })
     }
 
@@ -112,22 +112,10 @@ where
         if let Some(stop) = self.stopped.replay() {
             return Ok(stop);
         }
-        if self.steps > 0 {
-            if let Err(exceeded) = self.trx.check_client_budget_ref() {
-                return Ok(self.halt(reason_of(exceeded.kind)));
-            }
-            // Like a key-value cursor, stop once a limit is reached, not
-            // only once it is exceeded: the next step would exceed it.
-            let allowance = self.trx.client_read_allowance();
-            if allowance
-                .keys_values_fetched
-                .is_some_and(|(used, max)| used >= max)
-            {
-                return Ok(self.halt(NoNextReason::ScanLimitReached));
-            }
-            if allowance.bytes_read.is_some_and(|(used, max)| used >= max) {
-                return Ok(self.halt(NoNextReason::ByteLimitReached));
-            }
+        // Like a key-value cursor: a free first step, then a stop once a
+        // limit is reached, not only once it is exceeded.
+        if let Some(reason) = budget_stop(self.trx, self.steps) {
+            return Ok(self.halt(reason));
         }
         match (self.generator)(self.last.clone()).await? {
             Some(value) => {

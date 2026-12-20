@@ -294,18 +294,13 @@ async fn simple_combinators_forward_continuations() -> Result<(), FdbBindingErro
     let subspace = fill(&db, "simple", 20).await?;
     let trx = db.create_trx()?;
 
-    let cursor = Skip::new(&Continuation::Start, 1, |c| {
-        Ok::<_, FdbBindingError>(
-            KeyValueCursor::builder(&subspace)
-                .continuation(c.clone())
-                .build(&trx)?
-                .map(|kv| index(&subspace, &kv))
-                .filter(|i| i % 3 == 0),
-        )
-    })?
-    .map_while(|i| (i < 15).then_some(i * 10));
+    let cursor = KeyValueCursor::builder(&subspace)
+        .build(&trx)?
+        .map(|kv| index(&subspace, &kv))
+        .filter(|i| i % 3 == 0)
+        .map_while(|i| (i < 15).then_some(i * 10));
     let (items, reason, continuation) = drain(cursor).await?;
-    assert_eq!(items, vec![30, 60, 90, 120]);
+    assert_eq!(items, vec![0, 30, 60, 90, 120]);
     assert_eq!(reason, NoNextReason::SourceExhausted);
     assert!(continuation.is_end());
 
@@ -335,298 +330,6 @@ async fn simple_combinators_forward_continuations() -> Result<(), FdbBindingErro
     assert_eq!(all.len(), 20);
 
     cleanup(&db, &subspace).await
-}
-
-/// An outer cursor over "parents", each the name of a child subspace: the
-/// index-then-lookup shape.
-#[tokio::test]
-async fn flat_map_resumes_inside_the_inner_cursor() -> Result<(), FdbBindingError> {
-    let db = common::database().await?;
-    let parents = fill(&db, "parents", 4).await?;
-    let children = Subspace::all().subspace(&("test-cursor", "children", common::random_str(8)));
-    db.run(|trx, _| {
-        let children = &children;
-        async move {
-            for parent in 0..4i64 {
-                for child in 0..parent * 2 {
-                    trx.set(&children.pack(&(parent, child)), b"");
-                }
-            }
-            Ok::<_, FdbBindingError>(())
-        }
-    })
-    .await?;
-    let mut expected = Vec::new();
-    for parent in 0..4i64 {
-        for child in 0..parent * 2 {
-            expected.push(children.pack(&(parent, child)));
-        }
-    }
-
-    for limit in [1, 3, 100] {
-        let (keys, _) = paged!(db, limit, |trx, cont| {
-            let trx = &trx;
-            FlatMap::new(
-                &cont,
-                |outer| {
-                    Ok(KeyValueCursor::builder(&parents)
-                        .continuation(outer.clone())
-                        .build(trx)?)
-                },
-                |kv: &FdbValue| kv.key().to_vec(),
-                |parent, inner| {
-                    let parent = index(&parents, &parent);
-                    Ok(KeyValueCursor::builder(&children.subspace(&(parent,)))
-                        .continuation(inner.clone())
-                        .build(trx)?)
-                },
-            )?
-        });
-        assert_eq!(keys, expected, "pages of {limit}");
-    }
-
-    cleanup(&db, &parents).await?;
-    cleanup(&db, &children).await
-}
-
-/// The outer item a flat map stopped in is deleted, or another one is inserted
-/// before it, between two transactions: the inner position must only be used
-/// for the outer item it was taken in.
-#[tokio::test]
-async fn flat_map_resume_follows_its_outer_item() -> Result<(), FdbBindingError> {
-    let db = common::database().await?;
-    let parents = fill(&db, "moving-parents", 0).await?;
-    let children = Subspace::all().subspace(&("test-cursor", "kids", common::random_str(8)));
-    db.run(|trx, _| {
-        let (parents, children) = (&parents, &children);
-        async move {
-            for parent in 1..4i64 {
-                trx.set(&parents.pack(&(parent,)), b"");
-            }
-            // Parent 0 has children too, but does not exist yet.
-            for parent in 0..4i64 {
-                for child in 0..3i64 {
-                    trx.set(&children.pack(&(parent, child)), b"");
-                }
-            }
-            Ok::<_, FdbBindingError>(())
-        }
-    })
-    .await?;
-
-    // One page of `limit` items from `continuation`, as (parent, child) pairs.
-    async fn page(
-        db: &Database,
-        parents: &Subspace,
-        children: &Subspace,
-        continuation: &Continuation,
-        limit: usize,
-    ) -> Result<(Vec<(i64, i64)>, Continuation), FdbBindingError> {
-        let trx = db.create_trx()?;
-        let trx = &trx;
-        let cursor = FlatMap::new(
-            continuation,
-            |outer| {
-                Ok(KeyValueCursor::builder(parents)
-                    .continuation(outer.clone())
-                    .build(trx)?)
-            },
-            |kv: &FdbValue| kv.key().to_vec(),
-            |parent, inner| {
-                let parent = index(parents, &parent);
-                Ok(KeyValueCursor::builder(&children.subspace(&(parent,)))
-                    .continuation(inner.clone())
-                    .build(trx)?)
-            },
-        )?
-        .limit_rows(limit);
-        let (items, _, continuation) = drain(cursor).await?;
-        let pairs = items
-            .iter()
-            .map(|kv| children.unpack::<(i64, i64)>(kv.key()).unwrap())
-            .collect();
-        Ok((pairs, continuation))
-    }
-
-    // Stop inside parent 1, then insert parent 0 before it: parent 0 is
-    // expanded, and parent 1 resumes where it stopped.
-    let (first, continuation) = page(&db, &parents, &children, &Continuation::Start, 2).await?;
-    assert_eq!(first, vec![(1, 0), (1, 1)]);
-    db.run(|trx, _| {
-        let parents = &parents;
-        async move {
-            trx.set(&parents.pack(&(0i64,)), b"");
-            Ok::<_, FdbBindingError>(())
-        }
-    })
-    .await?;
-    let (second, continuation) = page(&db, &parents, &children, &continuation, 5).await?;
-    assert_eq!(second, vec![(0, 0), (0, 1), (0, 2), (1, 2), (2, 0)]);
-
-    // Stop inside parent 2, then delete it: parent 3 is read from its first
-    // child, the position inside parent 2 does not apply to it.
-    db.run(|trx, _| {
-        let parents = &parents;
-        async move {
-            trx.clear(&parents.pack(&(2i64,)));
-            Ok::<_, FdbBindingError>(())
-        }
-    })
-    .await?;
-    let (third, continuation) = page(&db, &parents, &children, &continuation, 100).await?;
-    assert_eq!(third, vec![(3, 0), (3, 1), (3, 2)]);
-    assert!(continuation.is_end());
-
-    cleanup(&db, &parents).await?;
-    cleanup(&db, &children).await
-}
-
-#[tokio::test]
-async fn concat_union_and_intersection() -> Result<(), FdbBindingError> {
-    let db = common::database().await?;
-    let root = Subspace::all().subspace(&("test-cursor", "merge", common::random_str(8)));
-    let evens = root.subspace(&("evens",));
-    let thirds = root.subspace(&("thirds",));
-    db.run(|trx, _| {
-        let (evens, thirds) = (&evens, &thirds);
-        async move {
-            for i in 0..30i64 {
-                if i % 2 == 0 {
-                    trx.set(&evens.pack(&(i,)), b"");
-                }
-                if i % 3 == 0 {
-                    trx.set(&thirds.pack(&(i,)), b"");
-                }
-            }
-            Ok::<_, FdbBindingError>(())
-        }
-    })
-    .await?;
-    let ranges = [evens.clone(), thirds.clone()];
-    // Both subspaces end with a one-element tuple: compare on it.
-    let suffix = |kv: &FdbValue| -> i64 {
-        let tail = &kv.key()[root.bytes().len()..];
-        foundationdb::tuple::unpack::<(String, i64)>(tail)
-            .unwrap()
-            .1
-    };
-
-    for limit in [1, 4, 100] {
-        let (keys, _) = paged!(db, limit, |trx, cont| {
-            let trx = &trx;
-            Concat::new(
-                &cont,
-                |c| {
-                    Ok(KeyValueCursor::builder(&evens)
-                        .continuation(c.clone())
-                        .build(trx)?)
-                },
-                |c| {
-                    Ok(KeyValueCursor::builder(&thirds)
-                        .continuation(c.clone())
-                        .build(trx)?)
-                },
-            )?
-        });
-        assert_eq!(keys.len(), 15 + 10, "concat, pages of {limit}");
-
-        let (keys, _) = paged!(db, limit, |trx, cont| {
-            let trx = &trx;
-            Union::new(
-                &cont,
-                2,
-                |i, c| {
-                    Ok(KeyValueCursor::builder(&ranges[i])
-                        .continuation(c.clone())
-                        .build(trx)?)
-                },
-                suffix,
-            )?
-        });
-        let values: Vec<i64> = keys
-            .iter()
-            .map(|k| {
-                foundationdb::tuple::unpack::<(String, i64)>(&k[root.bytes().len()..])
-                    .unwrap()
-                    .1
-            })
-            .collect();
-        let expected: Vec<i64> = (0..30).filter(|i| i % 2 == 0 || i % 3 == 0).collect();
-        assert_eq!(values, expected, "union, pages of {limit}");
-
-        let (keys, _) = paged!(db, limit, |trx, cont| {
-            let trx = &trx;
-            Intersection::new(
-                &cont,
-                2,
-                |i, c| {
-                    Ok(KeyValueCursor::builder(&ranges[i])
-                        .continuation(c.clone())
-                        .build(trx)?)
-                },
-                suffix,
-            )?
-        });
-        let values: Vec<i64> = keys
-            .iter()
-            .map(|k| {
-                foundationdb::tuple::unpack::<(String, i64)>(&k[root.bytes().len()..])
-                    .unwrap()
-                    .1
-            })
-            .collect();
-        assert_eq!(
-            values,
-            vec![0, 6, 12, 18, 24],
-            "intersection, pages of {limit}"
-        );
-    }
-
-    // A child stopping out-of-band stops the union, which resumes from the
-    // items it consumed.
-    let trx = db.create_trx()?;
-    trx.set_client_budget(ClientBudget {
-        max_keys_values_fetched: Some(3),
-        ..ClientBudget::default()
-    });
-    let union = Union::new(
-        &Continuation::Start,
-        2,
-        |i, c| {
-            Ok(KeyValueCursor::builder(&ranges[i])
-                .continuation(c.clone())
-                .build(&trx)?)
-        },
-        suffix,
-    )?;
-    let (items, reason, continuation) = drain(union).await?;
-    assert!(reason.is_out_of_band(), "{reason:?}");
-    let consumed: Vec<i64> = items.iter().map(suffix).collect();
-    let trx = db.create_trx()?;
-    let rest = Union::new(
-        &continuation,
-        2,
-        |i, c| {
-            Ok(KeyValueCursor::builder(&ranges[i])
-                .continuation(c.clone())
-                .build(&trx)?)
-        },
-        suffix,
-    )?;
-    let (rest, reason, _) = drain(rest).await?;
-    assert_eq!(reason, NoNextReason::SourceExhausted);
-    let all: Vec<i64> = consumed
-        .into_iter()
-        .chain(rest.iter().map(suffix))
-        .collect();
-    assert_eq!(
-        all,
-        (0..30)
-            .filter(|i| i % 2 == 0 || i % 3 == 0)
-            .collect::<Vec<_>>()
-    );
-
-    cleanup(&db, &root).await
 }
 
 #[tokio::test]
@@ -691,6 +394,78 @@ async fn scan_state_spans_transactions() -> Result<(), FdbBindingError> {
 
 /// Tokens through a codec of the application: the binding check of the
 /// relational layer, which refuses the token of another query.
+/// `ScanState` drives any cursor: a filtered scan across transactions, its
+/// pages collected with `collect`, stale and foreign pages refused.
+#[tokio::test]
+async fn scan_state_tracks_any_cursor() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "tracked", 30).await?;
+    let budget = ClientBudget {
+        max_keys_values_fetched: Some(4),
+        ..ClientBudget::default()
+    };
+
+    let mut scan = ScanState::from_start();
+    assert!(scan.cursor(&db.create_trx()?).is_err(), "no range to scan");
+    let mut seen = Vec::new();
+    let mut pages = 0;
+    while !scan.is_exhausted() {
+        pages += 1;
+        assert!(pages < 100, "no progress");
+        let (page, items) = db
+            .run(|trx, _| {
+                let (scan, subspace, budget) = (&scan, &subspace, &budget);
+                async move {
+                    trx.set_client_budget(budget.clone());
+                    let multiples = KeyValueCursor::builder(subspace)
+                        .continuation(scan.continuation().clone())
+                        .build(&trx)?
+                        .map(|kv: FdbValue| index(subspace, &kv))
+                        .filter(|i| i % 3 == 0);
+                    let mut cursor = scan.track(multiples);
+                    let mut items = Vec::new();
+                    while let Some(i) = cursor.try_next().await? {
+                        items.push(i);
+                    }
+                    Ok::<_, FdbBindingError>((cursor.into_page(), items))
+                }
+            })
+            .await?;
+        assert_eq!(page.items(), items.len());
+        seen.extend(items);
+        let replay = page.clone();
+        scan.advance(page)?;
+        if !scan.is_exhausted() {
+            assert_eq!(scan.advance(replay), Err(ScanError::StalePage));
+        }
+    }
+    assert_eq!(seen, (0..30).filter(|i| i % 3 == 0).collect::<Vec<_>>());
+    assert!(pages > 2, "the budget split the scan");
+
+    // A page of another scan is foreign.
+    let other = ScanState::from_start();
+    let trx = db.create_trx()?;
+    let cursor = other.track(KeyValueCursor::builder(&subspace).build(&trx)?);
+    let mut fresh = ScanState::from_start();
+    assert_eq!(
+        fresh.advance(cursor.into_page()),
+        Err(ScanError::ForeignPage)
+    );
+
+    // `collect`: items, reason and where to resume.
+    let collected = KeyValueCursor::builder(&subspace)
+        .row_limit(5)
+        .build(&trx)?
+        .map(|kv: FdbValue| index(&subspace, &kv))
+        .collect()
+        .await?;
+    assert_eq!(collected.items, vec![0, 1, 2, 3, 4]);
+    assert_eq!(collected.reason, NoNextReason::ReturnLimitReached);
+    assert_eq!(collected.continuation, Continuation::At(pack(&(4,))));
+
+    cleanup(&db, &subspace).await
+}
+
 #[tokio::test]
 async fn tokens_through_a_custom_codec() -> Result<(), FdbBindingError> {
     struct QueryBound(u64);
@@ -713,42 +488,31 @@ async fn tokens_through_a_custom_codec() -> Result<(), FdbBindingError> {
 
     let db = common::database().await?;
     let parents = fill(&db, "codec-a", 6).await?;
-    let others = fill(&db, "codec-b", 6).await?;
-    let ranges = [parents.clone(), others.clone()];
     let codec = QueryBound(7);
-    let suffix = |kv: &FdbValue| kv.key()[kv.key().len() - 2..].to_vec();
 
     let mut token = codec.encode(&Continuation::Start);
     let mut count = 0;
     loop {
         let trx = db.create_trx()?;
-        let union = Union::new(
-            &codec.decode(&token)?,
-            2,
-            |i, c| {
-                Ok(KeyValueCursor::builder(&ranges[i])
-                    .continuation(c.clone())
-                    .build(&trx)?)
-            },
-            suffix,
-        )?
-        .limit_rows(2);
-        let (items, reason, continuation) = drain(union).await?;
+        let cursor = KeyValueCursor::builder(&parents)
+            .continuation(codec.decode(&token)?)
+            .build(&trx)?
+            .limit_rows(2);
+        let (items, reason, continuation) = drain(cursor).await?;
         count += items.len();
         if reason.is_source_exhausted() {
             break;
         }
         token = codec.encode(&continuation);
-        assert!(matches!(continuation, Continuation::Nested(_)));
+        assert!(matches!(continuation, Continuation::At(_)));
         assert!(QueryBound(8).decode(&token).is_err());
     }
-    assert_eq!(count, 6, "the union deduplicates equal suffixes");
+    assert_eq!(count, 6);
 
     let scan = ScanState::resume_with(&parents, &codec.encode(&Continuation::End), &codec)?;
     assert!(scan.is_exhausted());
 
-    cleanup(&db, &parents).await?;
-    cleanup(&db, &others).await
+    cleanup(&db, &parents).await
 }
 
 /// A skip scan: the distinct first elements of `(group, id)` keys, one small

@@ -11,12 +11,11 @@
 //! What can still be proven:
 //! * the *anchors*, written once by client 0 in `setup()` and never touched
 //!   again, come out exactly once each, in order, with their value, from every
-//!   scan: a full `ScanState` scan, a concatenation split at an anchor, an
-//!   ordered union and an ordered intersection of two overlapping halves;
+//!   scan: a full `ScanState` scan of the range, and a filtered scan driven
+//!   by `ScanState::track`;
 //! * the keys of a scan are strictly monotonic in the scan direction, across
 //!   pages: a resume never goes back nor returns a key twice, whatever was
-//!   inserted behind it (the one known exception, an ordered union, is counted
-//!   and reported, see `UNION_REEMIT`);
+//!   inserted behind it;
 //! * every key is inside the range and well formed.
 //!
 //! Layout, under `root/("commons",)`: `slot (u16 BE) + b"A"` for an anchor
@@ -34,12 +33,8 @@ const SLOTS: u16 = ANCHORS * 4 + 8;
 const ANCHOR: u8 = b'A';
 const NOISE: u8 = b'N';
 
-/// The trace of an ordered union that returned a key behind one it already
-/// returned: known behaviour of `Union` across transactions when a child
-/// gains a row behind its own position.
 /// Attempts of a page that still carry its writes; later ones commit read-only.
 const INJECT_ATTEMPTS: u32 = 3;
-const UNION_REEMIT: &str = "CursorCommonsUnionReemit";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -49,10 +44,11 @@ enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pipeline {
+    /// `ScanState::range` and its key-value cursor.
     Leaf,
-    Concat,
-    Union,
-    Intersection,
+    /// `ScanState::from_start`, tracking a filtered key-value cursor that
+    /// drops part of the noise and keeps every anchor.
+    Tracked,
 }
 
 impl CursorWorkload {
@@ -169,50 +165,15 @@ impl CursorWorkload {
     /// written between the pages (by this client and by the others) and
     /// inside the page transactions themselves.
     pub(crate) async fn op_commons_scan(&mut self, db: &SimDatabase) {
-        let pipeline = self.pick(&[
-            Pipeline::Leaf,
-            Pipeline::Leaf,
-            Pipeline::Concat,
-            Pipeline::Union,
-            Pipeline::Intersection,
-        ]);
+        let pipeline = self.pick(&[Pipeline::Leaf, Pipeline::Tracked]);
         let reverse = self.chance(50);
         let span = self.commons_span();
-        // Two anchors cut the range: the halves of the merges overlap between
-        // them, the concatenation splits at the first one.
-        let mut cuts = [
-            self.rnd(u32::from(ANCHORS)) as u16 * 4,
-            self.rnd(u32::from(ANCHORS)) as u16 * 4,
-        ];
-        cuts.sort_unstable();
-        let low = Span {
-            begin: span.begin.clone(),
-            end: if pipeline == Pipeline::Concat {
-                self.anchor_key(cuts[0])
-            } else {
-                // The anchor itself belongs to both halves.
-                strinc(&self.anchor_key(cuts[1]))
-            },
-        };
-        let high = Span {
-            begin: self.anchor_key(cuts[0]),
-            end: span.end.clone(),
-        };
         let what = match pipeline {
             Pipeline::Leaf => "commons_scan",
-            Pipeline::Concat => "commons_concat",
-            Pipeline::Union => "commons_union",
-            Pipeline::Intersection => "commons_intersection",
+            Pipeline::Tracked => "commons_tracked",
         };
         // The anchors the scan owes, in scan order.
-        let mut expected: Vec<Vec<u8>> = self
-            .anchor_keys()
-            .into_iter()
-            .filter(|key| match pipeline {
-                Pipeline::Intersection => low.contains(key) && high.contains(key),
-                _ => true,
-            })
-            .collect();
+        let mut expected: Vec<Vec<u8>> = self.anchor_keys();
         if reverse {
             expected.reverse();
         }
@@ -221,17 +182,18 @@ impl CursorWorkload {
         let page_budget = self.gen_page_budget();
         let codec = self.gen_codec();
         let unlimited = PagePlan::unlimited();
-        let mut scan = ScanState::range(span.begin.clone(), span.end.clone()).reverse(reverse);
-        let mut token = Continuation::Start;
+        let fresh = |continuation: Continuation| match pipeline {
+            Pipeline::Leaf => ScanState::range(span.begin.clone(), span.end.clone())
+                .reverse(reverse)
+                .with_continuation(continuation),
+            Pipeline::Tracked => ScanState::from_start().with_continuation(continuation),
+        };
+        let mut scan = fresh(Continuation::Start);
         let mut anchors = Vec::new();
         let mut last: Option<Vec<u8>> = None;
         let mut page_no = 0;
         loop {
-            let done = match pipeline {
-                Pipeline::Leaf => scan.is_exhausted(),
-                _ => token.is_end(),
-            };
-            if done {
+            if scan.is_exhausted() {
                 break;
             }
             let mut plan = if page_no >= page_budget {
@@ -264,9 +226,9 @@ impl CursorWorkload {
             };
             let attempts = AtomicU32::new(0);
             let result = {
-                let (shared, clock, scan, token, inject, attempts) =
-                    (&self.shared, &self.clock, &scan, &token, &inject, &attempts);
-                let (span, low, high) = (&span, &low, &high);
+                let (shared, clock, scan, inject, attempts) =
+                    (&self.shared, &self.clock, &scan, &inject, &attempts);
+                let span = &span;
                 shared
                     .run(db, |trx, _| async move {
                         trx.set_client_budget(plan.budget(clock));
@@ -274,13 +236,9 @@ impl CursorWorkload {
                             apply_noise(&trx, inject);
                         }
                         let trx = &*trx;
-                        let merge_key = |kv: &FdbValue| MergeKey {
-                            suffix: kv.key().to_vec(),
-                            reverse,
-                        };
+                        let start = scan.continuation();
                         let (drained, page) = match pipeline {
                             Pipeline::Leaf => {
-                                let start = scan.continuation();
                                 let mut cursor = scan.cursor_with(trx, plan.options())?;
                                 let drained =
                                     drain(&mut cursor, start, plan.cap, shared, what).await?;
@@ -294,50 +252,36 @@ impl CursorWorkload {
                                     &PageReads::plain_leaf(trx),
                                 );
                                 let page = cursor.into_page();
-                                check_page(shared, what, &page, &drained);
-                                (drained, Some(page))
+                                (drained, page)
                             }
-                            Pipeline::Concat => {
-                                let (first, second) =
-                                    if reverse { (high, low) } else { (low, high) };
-                                let mut cursor = Concat::new(
-                                    token,
-                                    |c| leaf(trx, first, reverse, c, plan),
-                                    |c| leaf(trx, second, reverse, c, plan),
-                                )?
-                                .limit_rows(plan.wrap_limit);
-                                (
-                                    drain(&mut cursor, token, plan.cap, shared, what).await?,
-                                    None,
+                            Pipeline::Tracked => {
+                                let filtered = KeyValueCursor::builder_range(
+                                    span.begin.clone(),
+                                    span.end.clone(),
                                 )
-                            }
-                            Pipeline::Union | Pipeline::Intersection => {
-                                let halves = [low, high];
-                                let make = |i: usize, c: &Continuation| {
-                                    leaf(trx, halves[i], reverse, c, plan)
-                                };
-                                let drained = if pipeline == Pipeline::Union {
-                                    let mut cursor = Union::new(token, 2, make, merge_key)?
-                                        .limit_rows(plan.wrap_limit);
-                                    drain(&mut cursor, token, plan.cap, shared, what).await?
-                                } else {
-                                    let mut cursor = Intersection::new(token, 2, make, merge_key)?
-                                        .limit_rows(plan.wrap_limit);
-                                    drain(&mut cursor, token, plan.cap, shared, what).await?
-                                };
-                                (drained, None)
+                                .reverse(reverse)
+                                .continuation(start.clone())
+                                .options(plan.options())
+                                .build(trx)?
+                                .filter(|kv: &FdbValue| keeps_commons(kv.key()))
+                                .limit_rows(plan.wrap_limit);
+                                let mut cursor = scan.track(filtered);
+                                let drained =
+                                    drain(&mut cursor, start, plan.cap, shared, what).await?;
+                                (drained, cursor.into_page())
                             }
                         };
+                        check_page(shared, what, &page, &drained);
                         let rows: Vec<(Vec<u8>, Vec<u8>)> = drained
                             .items
                             .iter()
                             .map(|(kv, _)| (kv.key().to_vec(), kv.value().to_vec()))
                             .collect();
-                        Ok::<_, FdbBindingError>((rows, drained.stop, drained.continuation, page))
+                        Ok::<_, FdbBindingError>((rows, drained.stop, page))
                     })
                     .await
             };
-            let (rows, stop, continuation, page) = match result {
+            let (rows, stop, page) = match result {
                 Ok(result) => result,
                 Err(error) => {
                     // Abandoned: nothing is owed for an unfinished scan.
@@ -350,13 +294,10 @@ impl CursorWorkload {
             if page_no > 0 {
                 self.bump("commons_resumes");
             }
-            // A merge may consume rows without returning any (an intersection
-            // skipping what does not match): progress is then its continuation
-            // moving. A page that neither returns nor moves would loop forever.
-            let moved = match pipeline {
-                Pipeline::Leaf => false,
-                _ => continuation != token,
-            };
+            // A filter may consume rows without returning any: progress is
+            // then its continuation moving. A page that neither returns nor
+            // moves would loop forever.
+            let moved = page.continuation() != scan.continuation();
             if rows.is_empty() && moved {
                 self.bump("commons_pages_moved_without_item");
             }
@@ -395,62 +336,31 @@ impl CursorWorkload {
                         key > previous
                     };
                     if !ordered {
-                        if pipeline == Pipeline::Union
-                            && matches!(self.classify(key), Some(Kind::Noise))
-                        {
-                            self.bump("commons_union_reemits");
-                            self.context.trace(
-                                Severity::Warn,
-                                UNION_REEMIT,
-                                details![
-                                    "Layer" => "Rust",
-                                    "Client" => self.client_id,
-                                    "Key" => hex(key),
-                                    "After" => hex(previous),
-                                ],
-                            );
-                        } else {
-                            self.error(
-                                "CursorCommonsNotMonotonic",
-                                format!(
-                                    "{what} reverse {reverse} page {page_no}: {} after {}",
-                                    hex(key),
-                                    hex(previous)
-                                ),
-                            );
-                            return;
-                        }
-                    }
-                }
-                last = Some(key.clone());
-            }
-            match page {
-                Some(page) => {
-                    if let Err(error) = scan.advance(page.clone()) {
                         self.error(
-                            "CursorPageRefused",
-                            format!("{what}: {error:?}: {page:?} on {scan:?}"),
+                            "CursorCommonsNotMonotonic",
+                            format!(
+                                "{what} reverse {reverse} page {page_no}: {} after {}",
+                                hex(key),
+                                hex(previous)
+                            ),
                         );
                         return;
                     }
                 }
-                None => token = continuation,
+                last = Some(key.clone());
+            }
+            if let Err(error) = scan.advance(page.clone()) {
+                self.error(
+                    "CursorPageRefused",
+                    format!("{what}: {error:?}: {page:?} on {scan:?}"),
+                );
+                return;
             }
             // The token leaves the process and comes back.
             if self.chance(30) {
-                let current = match pipeline {
-                    Pipeline::Leaf => scan.continuation().clone(),
-                    _ => token.clone(),
-                };
+                let current = scan.continuation().clone();
                 match codec.decode(&codec.encode(&current)) {
-                    Ok(decoded) if decoded == current => match pipeline {
-                        Pipeline::Leaf => {
-                            scan = ScanState::range(span.begin.clone(), span.end.clone())
-                                .reverse(reverse)
-                                .with_continuation(decoded);
-                        }
-                        _ => token = decoded,
-                    },
+                    Ok(decoded) if decoded == current => scan = fresh(decoded),
                     other => {
                         self.error(
                             "CursorCommonsTokenMismatch",
@@ -470,7 +380,7 @@ impl CursorWorkload {
             self.error(
                 "CursorCommonsAnchorsMismatch",
                 format!(
-                    "{what} reverse {reverse} cuts {cuts:?}: got {} expected {}",
+                    "{what} reverse {reverse}: got {} expected {}",
                     hex_list(&anchors),
                     hex_list(&expected)
                 ),
@@ -480,9 +390,7 @@ impl CursorWorkload {
         self.bump("commons_scans_completed");
         self.bump(match pipeline {
             Pipeline::Leaf => "commons_leaf_scans",
-            Pipeline::Concat => "commons_concat_scans",
-            Pipeline::Union => "commons_union_scans",
-            Pipeline::Intersection => "commons_intersection_scans",
+            Pipeline::Tracked => "commons_tracked_scans",
         });
     }
 
@@ -523,6 +431,12 @@ impl CursorWorkload {
             self.error("CursorCommonsAnchorsLost", hex_list(&anchors));
         }
     }
+}
+
+/// The filter of a tracked commons scan: every anchor, and the noise whose
+/// key sums to an even byte.
+fn keeps_commons(key: &[u8]) -> bool {
+    key.last() == Some(&ANCHOR) || key.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) % 2 == 0
 }
 
 fn apply_noise(trx: &Transaction, mutations: &[Mutation]) {

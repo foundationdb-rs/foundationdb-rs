@@ -792,8 +792,12 @@ impl Transaction {
             .check(&usage)
     }
 
-    /// The read limits of the budget for the current attempt, with their usage.
-    pub(crate) fn client_read_allowance(&self) -> crate::budget::ReadAllowance {
+    /// The read limits of the [`ClientBudget`](crate::ClientBudget) for the
+    /// current attempt, with their usage. A cursor of your own uses it to size
+    /// a read to what is left, as [`KeyValueCursor`](crate::cursor::KeyValueCursor)
+    /// does; see also [`cursor::budget_stop`](crate::cursor::budget_stop).
+    #[must_use]
+    pub fn client_read_allowance(&self) -> crate::budget::ReadAllowance {
         let usage = self.usage();
         self.budget
             .lock()

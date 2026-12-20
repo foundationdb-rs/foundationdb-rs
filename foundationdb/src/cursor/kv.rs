@@ -10,7 +10,7 @@
 use foundationdb_tuple::Subspace;
 
 use super::scan::Page;
-use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, Stopped};
+use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason, StickyStop};
 use crate::future::{FdbValue, FdbValuesIter};
 use crate::options::StreamingMode;
 use crate::{BudgetExceeded, BudgetKind, FdbBindingError, KeySelector, RangeOption, Transaction};
@@ -210,7 +210,7 @@ impl KeyValueCursorBuilder {
             returned: 0,
             start: self.continuation.clone(),
             last: self.continuation,
-            stopped: Stopped::default(),
+            stopped: StickyStop::default(),
             scan_id: self.scan_id,
         })
     }
@@ -306,7 +306,7 @@ pub struct KeyValueCursor<'t> {
     start: Continuation,
     /// The continuation of the last item handed out, `start` before any.
     last: Continuation,
-    stopped: Stopped,
+    stopped: StickyStop,
     scan_id: Option<u64>,
 }
 
@@ -405,7 +405,7 @@ impl KeyValueCursor<'_> {
         if self.options.fail_on_limit {
             return Err(FdbBindingError::ClientBudgetExceeded(exceeded));
         }
-        Ok(self.halt(super::reason_of(exceeded.kind)))
+        Ok(self.halt(exceeded.kind.into()))
     }
 
     async fn next_impl(&mut self) -> Result<CursorResult<FdbValue>, FdbBindingError> {

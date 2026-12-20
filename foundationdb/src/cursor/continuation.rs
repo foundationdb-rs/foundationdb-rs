@@ -35,10 +35,9 @@ use crate::FdbBindingError;
 /// [`SourceExhausted`](super::NoNextReason::SourceExhausted).
 ///
 /// The value is structured: a [`KeyValueCursor`](super::KeyValueCursor) produces
-/// [`At`](Self::At), the combinators that carry one position per child
-/// ([`FlatMap`](super::FlatMap), [`Concat`](super::Concat),
-/// [`Union`](super::Union), [`Intersection`](super::Intersection)) produce
-/// [`Nested`](Self::Nested). Turn it into a token with a [`ContinuationCodec`].
+/// [`At`](Self::At); a combinator that carries one position per child (a
+/// concatenation, a merge, a nested loop) produces [`Nested`](Self::Nested),
+/// with [`nest`](Self::nest) and [`unnest`](Self::unnest). Turn it into a token with a [`ContinuationCodec`].
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub enum Continuation {
     /// Nothing consumed yet.
@@ -110,15 +109,21 @@ impl Continuation {
         DefaultCodec.decode(bytes)
     }
 
-    /// The continuation of a combinator from those of its children.
-    pub(crate) fn nest(children: &[&Continuation]) -> Continuation {
+    /// The continuation of a combinator from those of its children, in the
+    /// order of its children. Read it back with [`unnest`](Self::unnest).
+    #[must_use]
+    pub fn nest(children: &[&Continuation]) -> Continuation {
         Continuation::Nested(children.iter().map(|c| (*c).clone()).collect())
     }
 
-    /// The `N` children continuations of a combinator continuation.
-    pub(crate) fn unnest_array<const N: usize>(
-        &self,
-    ) -> Result<[Continuation; N], ContinuationError> {
+    /// The `N` children continuations of a combinator continuation, see
+    /// [`unnest`](Self::unnest).
+    ///
+    /// # Errors
+    ///
+    /// When `self` is not [`Start`](Self::Start), [`End`](Self::End) or
+    /// `N` nested continuations.
+    pub fn unnest_array<const N: usize>(&self) -> Result<[Continuation; N], ContinuationError> {
         let children = self.unnest(N)?;
         Ok(children
             .try_into()
@@ -128,8 +133,12 @@ impl Continuation {
     /// The `expected` children continuations of a combinator continuation.
     ///
     /// [`Start`](Self::Start) and [`End`](Self::End) unpack to as many starts
-    /// or ends.
-    pub(crate) fn unnest(&self, expected: usize) -> Result<Vec<Continuation>, ContinuationError> {
+    /// or ends: a combinator built from either builds every child from it.
+    ///
+    /// # Errors
+    ///
+    /// When `self` is a key position, or nests another number of children.
+    pub fn unnest(&self, expected: usize) -> Result<Vec<Continuation>, ContinuationError> {
         match self {
             Continuation::Start => Ok(vec![Continuation::Start; expected]),
             Continuation::End => Ok(vec![Continuation::End; expected]),

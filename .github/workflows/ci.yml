@@ -90,7 +90,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Run all tests of foundationdb
-        run: cargo test -p foundationdb --features num-bigint
+        run: cargo test -p foundationdb --features num-bigint,cursor-testing
       - name: Run all tests of foundationdb with trace feature enabled
         run: cargo test -p foundationdb --features num-bigint,trace
       - name: Run all tests of foundationdb-tuple

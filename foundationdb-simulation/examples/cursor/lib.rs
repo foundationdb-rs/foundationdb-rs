@@ -20,14 +20,14 @@
 //! * `MultiTxnScan`: a read-only `ScanState` scan, one transaction per page.
 //! * `JobStep`: a few pages of an exactly-once `ScanState` job whose position
 //!   is checkpointed in the transaction of its effects.
-//! * `Pipeline`, `Concat`, `Union`, `Intersection`, `FlatMap`, `Chained`: the
-//!   combinators, paged from their tokens against one uninterrupted run and
-//!   against what the model says.
 //! * `SharedBudget`: two cursors drawing from the budget of one transaction.
-//! * `CombinatorScan`: a concatenation, a merge or a flat map scanned across
-//!   transactions while the tables change between its pages.
-//! * `TreeScan`, `TreeMutate`: random trees of cursors against a reference
-//!   evaluator, see `trees`. Every client completes a minimum of them before
+//! * `BadTokens`: hostile tokens and continuations, see the nemeses below.
+//! * `CommonsMutate`, `CommonsScan`: a key range shared by every client under
+//!   concurrent noise, scanned by a plain and by a tracked cursor, see
+//!   `commons`.
+//! * `TreeScan`, `TreeMutate`: random chains of cursors (a key-value or
+//!   `Chained` leaf under `Filter`, `MapWhile` and `LimitRows` adapters)
+//!   against a reference evaluator, see `trees`. Every client completes a minimum of them before
 //!   it ends, however slow the simulator made its transactions.
 //!
 //! Adversarial inputs: empty suffix (the key equal to the range begin), 0x00
@@ -38,8 +38,6 @@
 //! Nemesis:
 //! * clear ranges in the middle of a job, delete the very key the job would
 //!   resume after and insert its immediate neighbours;
-//! * delete the rows the last item of a combinator scan came from (the outer
-//!   row a flat map stopped in);
 //! * crash a job (drop its `ScanState`) and resume it from the stored token;
 //! * replay a stale page, apply the page of another scan;
 //! * `BadTokens`: garbage, truncated, corrupted and foreign tokens, positions
@@ -66,15 +64,11 @@
 //! * a run never fails with an error that is not an error of `FoundationDB`;
 //! * reference model: the pages of a scan, put together, are exactly the rows
 //!   of the model, in order, forward and in reverse; tokens round-trip;
-//! * combinators: paged = uninterrupted = computed from the model;
+//! * cursor trees: paged = uninterrupted = computed from the model;
 //! * `ScanState`: `advance` accepts the page of a committed run and rejects a
 //!   stale or foreign page without changing the state;
 //! * job pages: each page holds exactly the model rows between the committed
 //!   position and its own.
-//! * combinator scans under mutation: an item computed from rows nobody
-//!   touched during the scan comes exactly once if it belongs to the result
-//!   (at least once for a flat map whose outer table changed), never
-//!   otherwise, and a resume is never refused.
 //!
 //! When a job completes and in `check()` (conservation laws, operation log):
 //! * every row a job accounted was counted exactly once (`seen` counters and
@@ -120,8 +114,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use foundationdb::cursor::{
-    Chained, Concat, Continuation, ContinuationCodec, CursorExt, FlatMap, Intersection,
-    KeyValueCursor, NoNextReason, Page, ScanError, ScanState, Skip, Union,
+    Chained, Continuation, ContinuationCodec, CursorExt, KeyValueCursor, NoNextReason, Page,
+    ScanError, ScanState,
 };
 use foundationdb::env::Clock;
 use foundationdb::future::FdbValue;
@@ -135,7 +129,7 @@ use foundationdb_simulation::{
 use futures_util::TryStreamExt;
 
 use support::{
-    Codec, MergeKey, PagePlan, PageReads, Shared, Span, Stats, Table, amount, bump, check_budget,
+    Codec, PagePlan, PageReads, Shared, Span, Stats, Table, amount, bump, check_budget,
     check_kv_page, check_page, drain, hex, hex_list, keys_in, leaf, merge, read_span,
     reason_counter, through_token,
 };
@@ -148,8 +142,7 @@ const TABLES: usize = 3;
 const INITIAL_ROWS: usize = 18;
 /// Above this, mutations mostly clear.
 const MAX_ROWS: usize = 40;
-/// The first bytes of the suffixes: the groups of the flat map and of the skip
-/// scan.
+/// The first bytes of the suffixes: the groups of the skip scan.
 const GROUPS: [u8; 6] = [0x00, 0x01, 0x41, 0x7f, 0xfe, 0xff];
 
 /// The swarm knobs: each client enables a random subset.
@@ -161,8 +154,7 @@ mod knob {
     // Bits 3 to 8 were the single-transaction combinator operations, now
     // covered by the random cursor trees (see `trees`).
     pub const SHARED_BUDGET: u32 = 1 << 9;
-    pub const COMBINATOR_SCAN: u32 = 1 << 29;
-    pub const OPERATIONS: u32 = (1 << 10) - 1 + COMBINATOR_SCAN;
+    pub const OPERATIONS: u32 = (1 << 10) - 1;
     // Adversarial inputs.
     pub const ADVERSARIAL_KEYS: u32 = 1 << 10;
     pub const BIG_VALUES: u32 = 1 << 11;
@@ -195,7 +187,6 @@ enum Op {
     MultiTxnScan,
     JobStep,
     SharedBudget,
-    CombinatorScan,
     BadTokens,
     CommonsMutate,
     CommonsScan,
@@ -212,7 +203,6 @@ impl Op {
             Op::MultiTxnScan => (knob::MULTI_TXN_SCAN, 10, "op_multi_txn_scan"),
             Op::JobStep => (knob::JOB, 25, "op_job_step"),
             Op::SharedBudget => (knob::SHARED_BUDGET, 6, "op_shared_budget"),
-            Op::CombinatorScan => (knob::COMBINATOR_SCAN, 10, "op_combinator_scan"),
             Op::BadTokens => (knob::BAD_TOKENS, 4, "op_bad_tokens"),
             // Only with the `commons` option, see `pick_op`.
             Op::CommonsMutate => (0, 20, "op_commons_mutate"),
@@ -223,13 +213,12 @@ impl Op {
         }
     }
 
-    const ALL: [Op; 11] = [
+    const ALL: [Op; 10] = [
         Op::Mutate,
         Op::PagedRead,
         Op::MultiTxnScan,
         Op::JobStep,
         Op::SharedBudget,
-        Op::CombinatorScan,
         Op::BadTokens,
         Op::CommonsMutate,
         Op::CommonsScan,
@@ -244,13 +233,12 @@ const MAX_FORCED_TREES: usize = 400;
 /// Counters that client 0 must have moved by the end of its deterministic
 /// tail, when no run failed: they prove the workload did exercise what it
 /// claims.
-const FORCED_WITNESSES: [&str; 31] = [
+const FORCED_WITNESSES: &[&str] = &[
     "op_mutate",
     "op_paged_read",
     "op_multi_txn_scan",
     "op_job_step",
     "op_shared_budget",
-    "op_combinator_scan",
     "op_bad_tokens",
     "stop_source_exhausted",
     "stop_return_limit",
@@ -270,18 +258,13 @@ const FORCED_WITNESSES: [&str; 31] = [
     "tree_node_heads",
     "tree_node_filter",
     "tree_node_picky_filter",
-    "tree_node_skip",
     "tree_node_map_while",
-    "tree_node_union",
-    "tree_node_intersection",
-    "tree_node_flat_map",
-    "tree_node_concat",
+    "tree_node_limit_rows",
 ];
 
 /// Counters that depend on the faults the simulator injects: reported, never
 /// required.
-const PROBABILISTIC_WITNESSES: [&str; 30] = [
-    "tree_union_reasons_checked",
+const PROBABILISTIC_WITNESSES: &[&str] = &[
     "tree_transactions",
     "tree_pages",
     "tree_tail_scans",
@@ -291,13 +274,9 @@ const PROBABILISTIC_WITNESSES: [&str; 30] = [
     "tree_item_resumes",
     "tree_pages_moved_without_item",
     "tree_deep_scans",
-    "combinator_scans_completed",
-    "flat_map_scans_at_least_once",
-    "mutation_current_row",
     "mutation_resume_key",
     "mutation_clear_range",
     "stop_time_limit",
-    "pages_without_item",
     "job_replays_detected",
     "retried_attempts",
     "maybe_committed_attempts",
@@ -307,10 +286,7 @@ const PROBABILISTIC_WITNESSES: [&str; 30] = [
     "commons_resumes",
     "commons_noise_seen",
     "commons_leaf_scans",
-    "commons_concat_scans",
-    "commons_union_scans",
-    "commons_intersection_scans",
-    "commons_union_reemits",
+    "commons_tracked_scans",
 ];
 
 /// One mutation, in absolute keys.
@@ -319,26 +295,6 @@ enum Mutation {
     Set(usize, Vec<u8>, Vec<u8>),
     Clear(usize, Vec<u8>),
     ClearRange(usize, Vec<u8>, Vec<u8>),
-}
-
-/// The pipeline of a combinator operation, drawn before the transaction.
-enum Shape {
-    Concat {
-        first: (usize, Span, bool),
-        second: (usize, Span, bool),
-    },
-    Merge {
-        intersection: bool,
-        children: Vec<usize>,
-        reverse: bool,
-    },
-    FlatMap {
-        outer: usize,
-        outer_span: Span,
-        outer_reverse: bool,
-        inner: usize,
-        inner_reverse: bool,
-    },
 }
 
 /// The step of the skip scan: the first key of the group after the one of
@@ -362,140 +318,6 @@ async fn next_head(
     };
     let values = trx.get_range(&opt, 1, snapshot).await?;
     Ok(values.first().map(|kv| kv.key().to_vec()))
-}
-
-impl Shape {
-    fn describe(&self) -> String {
-        match self {
-            Shape::Concat { first, second } => format!(
-                "concat({}, rev {}; {}, rev {})",
-                first.0, first.2, second.0, second.2
-            ),
-            Shape::Merge {
-                intersection,
-                children,
-                reverse,
-            } => format!("merge(intersection {intersection}, {children:?}, rev {reverse})"),
-            Shape::FlatMap {
-                outer,
-                outer_reverse,
-                inner,
-                inner_reverse,
-                ..
-            } => format!("flat_map({outer}, rev {outer_reverse}; {inner}, rev {inner_reverse})"),
-        }
-    }
-}
-
-/// What one page of a combinator scan returned: the identities of its items,
-/// why it stopped, and where to resume.
-type ScanPage = (Vec<Vec<u8>>, Option<NoNextReason>, Continuation);
-
-/// One page of a combinator scan, in its own transaction: the pipeline of
-/// `shape` resumed at `continuation`.
-///
-/// Items are returned as identities: the key for a concatenation, the suffix
-/// for a merge (whichever child it came from), `(outer key, inner key)` for a
-/// flat map.
-async fn scan_page(
-    trx: &Transaction,
-    tables: &[Table],
-    shape: &Shape,
-    continuation: &Continuation,
-    plan: &PagePlan,
-    clock: &Arc<dyn Clock>,
-    shared: &Shared,
-) -> Result<ScanPage, FdbBindingError> {
-    const WHAT: &str = "combinator_scan";
-    // `leaves`: how many leaf cursors the pipeline built, when it is known.
-    let page = |drained: support::Drained<Vec<u8>>, leaves: Option<u64>| -> ScanPage {
-        check_budget(
-            shared,
-            WHAT,
-            plan,
-            drained.items.len(),
-            drained.stop,
-            &PageReads::pipeline(trx, leaves),
-        );
-        (
-            drained.items.into_iter().map(|(id, _)| id).collect(),
-            drained.stop,
-            drained.continuation,
-        )
-    };
-    trx.set_client_budget(plan.budget(clock));
-    Ok(match shape {
-        Shape::Concat { first, second } => {
-            let mut cursor = Concat::new(
-                continuation,
-                |c| leaf(trx, &first.1, first.2, c, plan),
-                |c| leaf(trx, &second.1, second.2, c, plan),
-            )?
-            .map(|kv: FdbValue| kv.key().to_vec())
-            .limit_rows(plan.wrap_limit);
-            page(
-                drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
-                Some(2),
-            )
-        }
-        Shape::Merge {
-            intersection,
-            children,
-            reverse,
-        } => {
-            let prefix_len = tables[0].prefix.len();
-            let merge_key = |kv: &FdbValue| MergeKey {
-                suffix: kv.key()[prefix_len..].to_vec(),
-                reverse: *reverse,
-            };
-            let suffix = |kv: FdbValue| kv.key()[prefix_len..].to_vec();
-            let child = |i: usize, c: &Continuation| {
-                leaf(trx, &tables[children[i]].span, *reverse, c, plan)
-            };
-            if *intersection {
-                let mut cursor = Intersection::new(continuation, children.len(), child, merge_key)?
-                    .map(suffix)
-                    .limit_rows(plan.wrap_limit);
-                page(
-                    drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
-                    Some(children.len() as u64),
-                )
-            } else {
-                let mut cursor = Union::new(continuation, children.len(), child, merge_key)?
-                    .map(suffix)
-                    .limit_rows(plan.wrap_limit);
-                page(
-                    drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
-                    Some(children.len() as u64),
-                )
-            }
-        }
-        Shape::FlatMap {
-            outer,
-            outer_span,
-            outer_reverse,
-            inner,
-            inner_reverse,
-        } => {
-            let (outer, inner) = (&tables[*outer], &tables[*inner]);
-            let mut cursor = FlatMap::new(
-                continuation,
-                |c| leaf(trx, outer_span, *outer_reverse, c, plan),
-                |kv: &FdbValue| kv.key().to_vec(),
-                |kv: FdbValue, c: &Continuation| {
-                    let outer_key = kv.key().to_vec();
-                    let group = inner.group_span(outer.suffix(&outer_key));
-                    Ok(leaf(trx, &group, *inner_reverse, c, plan)?
-                        .map(move |kv: FdbValue| pack(&(outer_key.clone(), kv.key().to_vec()))))
-                },
-            )?
-            .limit_rows(plan.wrap_limit);
-            page(
-                drain(&mut cursor, continuation, plan.cap, shared, WHAT).await?,
-                None,
-            )
-        }
-    })
 }
 
 fn le_i64(bytes: Option<&[u8]>) -> i64 {
@@ -591,9 +413,6 @@ pub struct CursorWorkload {
     counters: Stats,
     /// `Severity::Error` traces of this client.
     errors: u64,
-    /// While a combinator scan runs: the keys the mutations running between
-    /// its pages changed.
-    touched: Option<BTreeSet<Vec<u8>>>,
     forced: Option<Forced>,
     forced_plan: Cell<usize>,
     /// Simulated seconds of random rounds.
@@ -630,7 +449,6 @@ impl SingleRustWorkload for CursorWorkload {
             ledger_expected: 0,
             counters: Stats::new(),
             errors: 0,
-            touched: None,
             forced: None,
             forced_plan: Cell::new(0),
             test_duration: context.get_option("testDuration").unwrap_or(30.0),
@@ -664,8 +482,8 @@ impl CursorWorkload {
         !self.tables[0].subspace_range
     }
 
-    /// A key suffix. The universe is small so that tables overlap (unions and
-    /// intersections are not trivial) and keys get overwritten and cleared.
+    /// A key suffix. The universe is small so that keys get overwritten and
+    /// cleared.
     fn gen_suffix(&self) -> Vec<u8> {
         if !self.has(knob::ADVERSARIAL_KEYS) {
             return vec![self.pick(&[0x41, 0x42, 0x43]), self.rnd(16) as u8];
@@ -911,28 +729,16 @@ impl CursorWorkload {
                 | Mutation::ClearRange(table, ..) => *table,
             }]
             .model;
-            let changed: Vec<Vec<u8>> = match mutation {
+            match mutation {
                 Mutation::Set(_, key, value) => {
                     model.insert(key.clone(), value.clone());
-                    vec![key.clone()]
                 }
                 Mutation::Clear(_, key) => {
                     model.remove(key);
-                    vec![key.clone()]
                 }
                 Mutation::ClearRange(_, begin, end) => {
-                    let cleared: Vec<Vec<u8>> = model
-                        .range(begin.clone()..end.clone())
-                        .map(|(key, _)| key.clone())
-                        .collect();
-                    for key in &cleared {
-                        model.remove(key);
-                    }
-                    cleared
+                    model.retain(|key, _| key < begin || key >= end);
                 }
-            };
-            if let Some(touched) = &mut self.touched {
-                touched.extend(changed);
             }
         }
     }
@@ -1002,13 +808,7 @@ impl CursorWorkload {
         match result {
             Ok(rows) => {
                 for (table, rows) in self.tables.iter_mut().zip(rows) {
-                    let model: BTreeMap<Vec<u8>, Vec<u8>> = rows.into_iter().collect();
-                    if let Some(touched) = &mut self.touched {
-                        // Whatever differs may have been changed.
-                        touched.extend(table.model.keys().cloned());
-                        touched.extend(model.keys().cloned());
-                    }
-                    table.model = model;
+                    table.model = rows.into_iter().collect();
                 }
             }
             Err(error) => self.error("CursorModelLost", format!("{error:?}")),
@@ -1192,56 +992,6 @@ impl CursorWorkload {
                 self.expect_same("paged_read stream", &stream, &expected, &context);
             }
             Err(error) => self.run_error(WHAT, &error),
-        }
-    }
-
-    /// What the pipeline of `shape` must return, from the reference rows of
-    /// every table.
-    fn expected_of(&self, shape: &Shape, rows: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Vec<Vec<u8>> {
-        let tables = &self.tables;
-        match shape {
-            Shape::Concat { first, second } => {
-                let mut keys = keys_in(&rows[first.0], &first.1, first.2);
-                keys.extend(keys_in(&rows[second.0], &second.1, second.2));
-                keys
-            }
-            Shape::Merge {
-                intersection,
-                children,
-                reverse,
-            } => {
-                // suffix -> (how many children hold it, the key of the first).
-                let mut merged: BTreeMap<Vec<u8>, (usize, Vec<u8>)> = BTreeMap::new();
-                for child in children {
-                    for key in keys_in(&rows[*child], &tables[*child].span, false) {
-                        let suffix = tables[*child].suffix(&key).to_vec();
-                        merged.entry(suffix).or_insert((0, key)).0 += 1;
-                    }
-                }
-                let needed = if *intersection { children.len() } else { 1 };
-                let mut keys: Vec<Vec<u8>> = merged
-                    .into_values()
-                    .filter(|(count, _)| *count >= needed)
-                    .map(|(_, key)| key)
-                    .collect();
-                if *reverse {
-                    keys.reverse();
-                }
-                keys
-            }
-            Shape::FlatMap {
-                outer,
-                outer_span,
-                outer_reverse,
-                inner,
-                inner_reverse,
-            } => keys_in(&rows[*outer], outer_span, *outer_reverse)
-                .iter()
-                .flat_map(|key| {
-                    let group = tables[*inner].group_span(tables[*outer].suffix(key));
-                    keys_in(&rows[*inner], &group, *inner_reverse)
-                })
-                .collect(),
         }
     }
 
@@ -1495,36 +1245,7 @@ impl CursorWorkload {
                     // Continuations of the wrong shape.
                     let at = Continuation::At(vec![0x41]);
                     let nested = Continuation::Nested(vec![start.clone(), at.clone()]);
-                    let three = Continuation::Nested(vec![start.clone(); 3]);
-                    let build = |c: &Continuation| leaf(trx, span, false, c, &plan);
-                    let mut wrong_shapes = vec![
-                        leaf(trx, span, false, &nested, &plan).is_err(),
-                        Concat::new(&at, build, build).is_err(),
-                        Concat::new(&three, build, build).is_err(),
-                        Union::new(&at, 2, |_, c| build(c), |kv: &FdbValue| kv.key().to_vec())
-                            .is_err(),
-                        Union::new(
-                            &three,
-                            2,
-                            |_, c| build(c),
-                            |kv: &FdbValue| kv.key().to_vec(),
-                        )
-                        .is_err(),
-                        Intersection::new(
-                            &at,
-                            2,
-                            |_, c| build(c),
-                            |kv: &FdbValue| kv.key().to_vec(),
-                        )
-                        .is_err(),
-                        FlatMap::new(
-                            &at,
-                            build,
-                            |kv: &FdbValue| kv.key().to_vec(),
-                            |_: FdbValue, c: &Continuation| build(c),
-                        )
-                        .is_err(),
-                    ];
+                    let mut wrong_shapes = vec![leaf(trx, span, false, &nested, &plan).is_err()];
                     wrong_shapes.push(
                         Chained::new(
                             trx,
@@ -1567,7 +1288,7 @@ impl CursorWorkload {
                     }
 
                     // The page of a cursor that no ScanState built.
-                    let page = build(&start)?.into_page();
+                    let page = leaf(trx, span, false, &start, &plan)?.into_page();
                     let mut scan = ScanState::range(span.begin.clone(), span.end.clone());
                     match scan.advance(page) {
                         Err(ScanError::ForeignPage) if scan.continuation().is_start() => {
@@ -1877,253 +1598,6 @@ impl CursorWorkload {
             self.error(
                 "CursorValueMismatch",
                 format!("{what}: right keys, wrong values; {context}"),
-            );
-        }
-    }
-
-    /// Draws the pipeline of a combinator scan: a concatenation, a merge or a
-    /// flat map.
-    fn gen_scan_shape(&self) -> Shape {
-        let table = self.rnd(TABLES as u32) as usize;
-        let other = self.rnd(TABLES as u32) as usize;
-        match self.rnd(4) {
-            0 => {
-                // The two parts of a concatenation must not overlap, or a row
-                // would legitimately come twice.
-                let other = if other == table {
-                    (table + 1) % TABLES
-                } else {
-                    other
-                };
-                Shape::Concat {
-                    first: (table, self.gen_span(table), self.gen_reverse()),
-                    second: (other, self.gen_span(other), self.gen_reverse()),
-                }
-            }
-            kind @ (1 | 2) => {
-                // Two or three children, in a random order: the item of a
-                // match must be the one of the first child.
-                let mut children: Vec<usize> = (0..TABLES).collect();
-                for i in (1..children.len()).rev() {
-                    children.swap(i, self.rnd(i as u32 + 1) as usize);
-                }
-                if self.chance(50) {
-                    children.pop();
-                }
-                Shape::Merge {
-                    intersection: kind == 2,
-                    children,
-                    reverse: self.gen_reverse(),
-                }
-            }
-            _ => Shape::FlatMap {
-                outer: table,
-                outer_span: self.gen_span(table),
-                outer_reverse: self.gen_reverse(),
-                inner: other,
-                inner_reverse: self.gen_reverse(),
-            },
-        }
-    }
-
-    /// What a combinator scan must return for these rows, as identities (see
-    /// [`scan_page`]).
-    fn expected_ids(&self, shape: &Shape, rows: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Vec<Vec<u8>> {
-        let tables = &self.tables;
-        match shape {
-            Shape::Merge { children, .. } => self
-                .expected_of(shape, rows)
-                .iter()
-                .map(|key| tables[children[0]].suffix(key).to_vec())
-                .collect(),
-            Shape::FlatMap {
-                outer,
-                outer_span,
-                outer_reverse,
-                inner,
-                inner_reverse,
-            } => keys_in(&rows[*outer], outer_span, *outer_reverse)
-                .iter()
-                .flat_map(|key| {
-                    let group = tables[*inner].group_span(tables[*outer].suffix(key));
-                    keys_in(&rows[*inner], &group, *inner_reverse)
-                        .into_iter()
-                        .map(|inner| pack(&(key.clone(), inner)))
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
-            Shape::Concat { .. } => self.expected_of(shape, rows),
-        }
-    }
-
-    /// The rows an identity was computed from: if none of them changed during
-    /// the scan, the scan owes the identity exactly once (or never, if it is
-    /// not part of the result).
-    fn sources(&self, shape: &Shape, id: &[u8]) -> Vec<Vec<u8>> {
-        match shape {
-            Shape::Merge { children, .. } => children
-                .iter()
-                .map(|child| self.tables[*child].key(id))
-                .collect(),
-            Shape::FlatMap { .. } => match unpack::<(Vec<u8>, Vec<u8>)>(id) {
-                Ok((outer, inner)) => vec![outer, inner],
-                Err(_) => Vec::new(),
-            },
-            Shape::Concat { .. } => vec![id.to_vec()],
-        }
-    }
-
-    /// A combinator pipeline scanned across transactions, one page each,
-    /// while the tables change between the pages: random mutations, and the
-    /// nemesis that deletes the very rows the last item came from.
-    ///
-    /// What a scan guarantees then: an item computed from rows that nobody
-    /// touched during the scan is returned exactly once if it belongs to the
-    /// result, never otherwise. And a resume never fails: the continuation of
-    /// a page stays valid whatever happened to the rows it points at.
-    async fn op_combinator_scan(&mut self, db: &SimDatabase) {
-        const WHAT: &str = "combinator_scan";
-        let shape = self.gen_scan_shape();
-        let codec = self.gen_codec();
-        let page_budget = self.gen_page_budget();
-        let unlimited = PagePlan::unlimited();
-        self.touched = Some(BTreeSet::new());
-        let mut continuation = Continuation::Start;
-        let mut ids: Vec<Vec<u8>> = Vec::new();
-        let mut complete = false;
-        for page_no in 0..10_000 {
-            let plan = if page_no >= page_budget {
-                unlimited.clone()
-            } else {
-                self.gen_plan()
-            };
-            let result = {
-                let (shared, clock, tables) = (&self.shared, &self.clock, &self.tables);
-                let (shape, plan, continuation) = (&shape, &plan, &continuation);
-                shared
-                    .run(db, |trx, _| async move {
-                        scan_page(&trx, tables, shape, continuation, plan, clock, shared).await
-                    })
-                    .await
-            };
-            let (page, stop, next) = match result {
-                Ok(result) => result,
-                // An error of FoundationDB that the runner does not retry says
-                // nothing about the cursors. Any other error is a resume that
-                // was refused.
-                Err(error) if error.get_fdb_error().is_some() => {
-                    self.run_error(WHAT, &error);
-                    break;
-                }
-                Err(error) => {
-                    self.error(
-                        "CursorResumeRefused",
-                        format!(
-                            "{error:?} resuming {} at {continuation:?}",
-                            shape.describe()
-                        ),
-                    );
-                    break;
-                }
-            };
-            self.bump("pages");
-            self.bump(reason_counter(stop));
-            if page_no > 0 {
-                self.bump("resumes");
-            }
-            if page.is_empty() && !next.is_end() {
-                self.bump("pages_without_item");
-                if next == continuation {
-                    self.error(
-                        "CursorNoProgress",
-                        format!("{WHAT}: {stop:?} at {continuation:?} without item, plan {plan:?}"),
-                    );
-                    break;
-                }
-            }
-            let last = page.last().cloned();
-            ids.extend(page);
-            continuation = match through_token(&codec, &next, &self.shared, WHAT) {
-                Ok(continuation) => continuation,
-                Err(error) => {
-                    self.error("CursorTokenRefused", format!("{error:?}"));
-                    break;
-                }
-            };
-            if continuation.is_end() {
-                complete = true;
-                break;
-            }
-            // Between two pages, the tables change.
-            if self.has(knob::RESUME_KEY)
-                && self.chance(35)
-                && let Some(last) = last
-            {
-                // Nemesis: the rows the scan stopped on disappear.
-                let mutations: Vec<Mutation> = self
-                    .sources(&shape, &last)
-                    .into_iter()
-                    .filter_map(|key| {
-                        let table = self
-                            .tables
-                            .iter()
-                            .position(|table| table.model.contains_key(&key))?;
-                        self.chance(60).then_some(Mutation::Clear(table, key))
-                    })
-                    .collect();
-                if !mutations.is_empty() {
-                    self.bump("mutation_current_row");
-                    self.commit(db, WHAT, &mutations).await;
-                }
-            } else if self.chance(50) {
-                self.op_mutate(db).await;
-            }
-        }
-        let touched = self.touched.take().unwrap_or_default();
-        if !complete {
-            return;
-        }
-        self.bump("combinator_scans_completed");
-        // The untouched part of the result: exactly once.
-        let rows: Vec<Vec<(Vec<u8>, Vec<u8>)>> = self.tables.iter().map(Table::rows).collect();
-        let clean = |id: &Vec<u8>| {
-            self.sources(&shape, id)
-                .iter()
-                .all(|key| !touched.contains(key))
-        };
-        let mut expected: Vec<Vec<u8>> = self
-            .expected_ids(&shape, &rows)
-            .into_iter()
-            .filter(clean)
-            .collect();
-        let mut got: Vec<Vec<u8>> = ids.iter().filter(|id| clean(id)).cloned().collect();
-        expected.sort();
-        got.sort();
-        // A flat map only knows the outer item it stopped in by the
-        // continuation of the outer cursor. When an outer row is inserted
-        // before that item and the next page ends inside the new row, the
-        // item restarts from its first inner row: at least once then, never
-        // lost. Exactly once as long as the outer table did not change.
-        if let Shape::FlatMap { outer, .. } = &shape
-            && touched
-                .iter()
-                .any(|key| key.starts_with(&self.tables[*outer].prefix))
-        {
-            self.bump("flat_map_scans_at_least_once");
-            got.dedup();
-        }
-        if got != expected {
-            let context = format!(
-                "{} items, {} rows touched, shape {}",
-                ids.len(),
-                touched.len(),
-                shape.describe()
-            );
-            self.expect_same(
-                "combinator_scan, untouched items, sorted",
-                &got,
-                &expected,
-                &context,
             );
         }
     }
@@ -2627,7 +2101,6 @@ impl CursorWorkload {
             Op::MultiTxnScan => self.op_multi_txn_scan(db).await,
             Op::JobStep => self.op_job_step(db).await,
             Op::SharedBudget => self.op_shared_budget(db).await,
-            Op::CombinatorScan => self.op_combinator_scan(db).await,
             Op::BadTokens => self.op_bad_tokens(db).await,
             Op::CommonsMutate => self.op_commons_mutate(db).await,
             Op::CommonsScan => self.op_commons_scan(db).await,
@@ -2718,7 +2191,7 @@ impl CursorWorkload {
         self.forced = None;
         // Random cursor trees until every kind of node was in a scan that
         // passed, and a `map_while` ended a page: the trees are what checks
-        // the combinators.
+        // the adapters.
         let wanted: Vec<&str> = FORCED_WITNESSES
             .iter()
             .copied()
@@ -2925,7 +2398,7 @@ impl RustWorkload for CursorWorkload {
             .insert("retried_attempts", self.shared.retries());
         self.counters
             .insert("maybe_committed_attempts", self.shared.maybe_committed());
-        for witness in FORCED_WITNESSES.iter().chain(&PROBABILISTIC_WITNESSES) {
+        for witness in FORCED_WITNESSES.iter().chain(PROBABILISTIC_WITNESSES) {
             details.push(((*witness).to_string(), self.count(witness).to_string()));
         }
         let (severity, name) = if self.errors == 0 {

@@ -53,7 +53,9 @@ pub mod tuple {
     pub use foundationdb_tuple::*;
 }
 
-pub use crate::budget::{AttemptUsage, BudgetExceeded, BudgetKind, ClientBudget, UsageSnapshot};
+pub use crate::budget::{
+    AttemptUsage, BudgetExceeded, BudgetKind, ClientBudget, ReadAllowance, UsageSnapshot,
+};
 pub use crate::database::*;
 pub use crate::env::{Clock, Environment, Rng, SeededRng, WallClock};
 pub use crate::error::{FdbBindingError, RetryDecision, RetryableError};

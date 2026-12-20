@@ -184,11 +184,17 @@ impl ClientBudget {
     }
 }
 
-/// See [`ClientBudget::read_allowance`].
+/// What is left of the read limits of a [`ClientBudget`], for a cursor that
+/// sizes its reads: see [`Transaction::client_read_allowance`](crate::Transaction::client_read_allowance).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ReadAllowance {
-    pub(crate) bytes_read: Option<(u64, u64)>,
-    pub(crate) keys_values_fetched: Option<(u64, u64)>,
+#[non_exhaustive]
+pub struct ReadAllowance {
+    /// `(used, limit)` of [`ClientBudget::max_bytes_read`], `None` when
+    /// unlimited.
+    pub bytes_read: Option<(u64, u64)>,
+    /// `(used, limit)` of [`ClientBudget::max_keys_values_fetched`], `None`
+    /// when unlimited.
+    pub keys_values_fetched: Option<(u64, u64)>,
 }
 
 /// Which [`ClientBudget`] limit was exceeded.

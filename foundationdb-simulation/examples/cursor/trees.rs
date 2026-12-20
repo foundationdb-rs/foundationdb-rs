@@ -7,11 +7,9 @@
 
 //! Random cursor trees, checked against a reference evaluator.
 //!
-//! The other operations of the workload build fixed shapes: a merge of plain
-//! leaves, a flat map over a leaf. Every bug an adversarial review found in
-//! the combinators needed a shape they never build (a merge over filtered
-//! children, a flat map over a union, a skip that a budget interrupts), so
-//! here any combinator can be any child, up to [`MAX_DEPTH`] levels.
+//! A tree is a leaf (a key-value range, or a chained skip scan) under a
+//! random stack of adapters: filters, map-whiles and row limits, up to
+//! [`MAX_DEPTH`] of them, with leaves and pages stopped by tiny budgets.
 //!
 //! The oracle is never the documentation of the cursors: a tree is evaluated
 //! in memory, in one pass, over rows read with the plain range read of the
@@ -22,12 +20,12 @@
 //!   one pass gives; so must a fresh cursor resumed from any item's
 //!   continuation.
 //! * Moving: rows are inserted and cleared between the pages, right around
-//!   the position of the scan (behind it, on the parent being expanded, in
-//!   the sibling of a merge). Only rows written in setup, which nothing
-//!   changes, have an expected answer: the items made only of them must come
-//!   exactly as one pass over them gives, once each, in order. Position
-//!   dependent nodes (skip, map-while) are left out of this mode: the rows
-//!   that come and go shift what they keep.
+//!   the position of the scan, and where a leaf said it was done. Only rows
+//!   written in setup, which nothing changes, have an expected answer: the
+//!   items made only of them must come exactly as one pass over them gives,
+//!   once each, in order. Position dependent nodes (map-while, row limits,
+//!   skip scans) are left out of this mode: the rows that come and go shift
+//!   what they keep.
 //!
 //! Each client has its own forest: it is the only writer, so a static scan
 //! is static.
@@ -41,9 +39,7 @@
 //! * the free initial pass: no leaf, key-value or chained, stops out-of-band
 //!   before its first item ([`Probe`]);
 //! * exhaustion is permanent: a leaf that reported its range exhausted is not
-//!   read again by the scan, when no cursor above it looks ahead ([`Scope`]);
-//!   the nemesis writes rows right there;
-//! * a union does not report a child out of budget as a row limit;
+//!   read again by the scan; the nemesis writes rows right there;
 //! * a cursor never refuses the token another cursor of the same tree gave.
 //!
 //! A scan reads one page per transaction, or several (each with its own
@@ -55,7 +51,6 @@
 use super::*;
 use foundationdb::cursor::{Cursor, CursorResult};
 use futures_util::future::BoxFuture;
-use std::cmp::Reverse;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use support::Drained;
@@ -66,7 +61,7 @@ const TREE_SLOTS: i64 = 24;
 const MAX_DEPTH: u32 = 6;
 /// More items than a forest holds in one page: a cursor that never ends.
 const MAX_PAGE_ITEMS: usize = 20_000;
-/// Volatile rows per slot, table and marker at most: flat maps multiply sizes.
+/// Volatile rows per slot, table and marker at most.
 const VOLATILE_PER_SLOT: u32 = 2;
 /// Trees whose one pass gives more items are drawn again: a scan reads a
 /// page per transaction, and some pages return a single item.
@@ -76,17 +71,13 @@ const STABLE: &str = "S";
 /// slot: right before the position of a scan, and right after it.
 const VOLATILE: [&str; 2] = ["A", "V"];
 
-/// What the cursors of a tree hand out: the key of a row, or for a flat map
-/// the keys of the outer and inner items one after the other (tuple packing
-/// keeps the order of the concatenation).
+/// What the cursors of a tree hand out: a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Item {
+    /// The key suffix of the row.
     sort: Vec<u8>,
-    /// The slots of the rows the item is made of, outermost first.
-    path: Vec<i64>,
-    /// The tables of those rows: a merge must hand out the item of its first
-    /// child that has the sort key, and children read different tables.
-    tables: Vec<usize>,
+    /// The slot of the row.
+    slot: i64,
     /// Made only of rows written in setup.
     stable: bool,
 }
@@ -127,29 +118,22 @@ fn edge_key(slot: i64, edge: Edge) -> Vec<u8> {
 #[derive(Clone, Debug)]
 enum Tree {
     /// The rows of `table` between the edge of slot `lo` and the edge of slot
-    /// `hi`; when `relative`, between the edges of the slots `s` and
-    /// `s + width`, from the slot `s` of the enclosing flat map item.
+    /// `hi`.
     Leaf {
         table: usize,
         lo: i64,
         hi: i64,
-        relative: Option<i64>,
         dir: Dir,
         edges: (Edge, Edge),
         /// The number of the leaf in its tree, see [`Tree::number`].
         id: u32,
         /// The row limit of this leaf on every page, 0 for the one of the
-        /// plan: a limit changes where pages stop, never what a scan returns,
-        /// and the children of a merge need not stop for the same reason.
+        /// plan: a limit changes where pages stop, never what a scan returns.
         limit: usize,
     },
     /// A skip scan with a chained cursor: the first row of every slot of
     /// `[lo, hi)` that has rows, one read of one row per slot.
-    Heads {
-        table: usize,
-        lo: i64,
-        hi: i64,
-    },
+    Heads { table: usize, lo: i64, hi: i64 },
     /// Keeps the items whose hash is a multiple of `modulo` when `picky`
     /// (few items pass), the others otherwise.
     Filter {
@@ -157,46 +141,26 @@ enum Tree {
         modulo: u64,
         picky: bool,
     },
-    Skip {
-        inner: Box<Tree>,
-        count: u64,
-    },
     /// Stops at the first item of slot `stop`.
-    MapWhile {
-        inner: Box<Tree>,
-        stop: i64,
-    },
-    Union {
-        children: Vec<Tree>,
-        dir: Dir,
-    },
-    Intersection {
-        children: Vec<Tree>,
-        dir: Dir,
-    },
-    FlatMap {
-        outer: Box<Tree>,
-        inner: Box<Tree>,
-    },
-    Concat {
-        first: Box<Tree>,
-        second: Box<Tree>,
-    },
+    MapWhile { inner: Box<Tree>, stop: i64 },
+    /// `limit_rows`: at most `limit` items per page. Not in the
+    /// continuation, so it changes where pages stop, never what a scan
+    /// returns.
+    LimitRows { inner: Box<Tree>, limit: usize },
 }
 
 impl Tree {
-    fn depth(&self) -> u32 {
+    fn inner(&self) -> Option<&Tree> {
         match self {
-            Tree::Leaf { .. } | Tree::Heads { .. } => 0,
+            Tree::Leaf { .. } | Tree::Heads { .. } => None,
             Tree::Filter { inner, .. }
-            | Tree::Skip { inner, .. }
-            | Tree::MapWhile { inner, .. } => 1 + inner.depth(),
-            Tree::Union { children, .. } | Tree::Intersection { children, .. } => {
-                1 + children.iter().map(Tree::depth).max().unwrap_or(0)
-            }
-            Tree::FlatMap { outer, inner } => 1 + outer.depth().max(inner.depth()),
-            Tree::Concat { first, second } => 1 + first.depth().max(second.depth()),
+            | Tree::MapWhile { inner, .. }
+            | Tree::LimitRows { inner, .. } => Some(inner),
         }
+    }
+
+    fn depth(&self) -> u32 {
+        self.inner().map_or(0, |inner| 1 + inner.depth())
     }
 
     /// The coverage counter of the node kind.
@@ -206,146 +170,38 @@ impl Tree {
             Tree::Heads { .. } => "tree_node_heads",
             Tree::Filter { picky: true, .. } => "tree_node_picky_filter",
             Tree::Filter { .. } => "tree_node_filter",
-            Tree::Skip { .. } => "tree_node_skip",
             Tree::MapWhile { .. } => "tree_node_map_while",
-            Tree::Union { .. } => "tree_node_union",
-            Tree::Intersection { .. } => "tree_node_intersection",
-            Tree::FlatMap { .. } => "tree_node_flat_map",
-            Tree::Concat { .. } => "tree_node_concat",
+            Tree::LimitRows { .. } => "tree_node_limit_rows",
         }
     }
 
     fn visit(&self, f: &mut impl FnMut(&Tree)) {
         f(self);
-        match self {
-            Tree::Leaf { .. } | Tree::Heads { .. } => {}
-            Tree::Filter { inner, .. }
-            | Tree::Skip { inner, .. }
-            | Tree::MapWhile { inner, .. } => inner.visit(f),
-            Tree::Union { children, .. } | Tree::Intersection { children, .. } => {
-                for child in children {
-                    child.visit(f);
-                }
-            }
-            Tree::FlatMap { outer, inner } => {
-                outer.visit(f);
-                inner.visit(f);
-            }
-            Tree::Concat { first, second } => {
-                first.visit(f);
-                second.visit(f);
-            }
+        if let Some(inner) = self.inner() {
+            inner.visit(f);
         }
     }
-}
 
-impl Tree {
     /// The direction the items come in, when the shape of the tree alone says
     /// they are strictly ordered by their sort key, whatever is written
-    /// between the pages. Only a range read promises that: a merge resumes
-    /// each child after the last item it consumed from it, and a flat map
-    /// before its current outer item, so a row written behind the scan may
-    /// still come (the open question the commons count as a re-emission).
+    /// between the pages: a range read promises that.
     fn order(&self) -> Option<Dir> {
         match self {
             Tree::Leaf { dir, .. } => Some(*dir),
             // Rows that come and go change which row is the first of a slot.
             Tree::Heads { .. } => None,
             Tree::Filter { inner, .. }
-            | Tree::Skip { inner, .. }
-            | Tree::MapWhile { inner, .. } => inner.order(),
-            Tree::Union { .. }
-            | Tree::Intersection { .. }
-            | Tree::FlatMap { .. }
-            | Tree::Concat { .. } => None,
+            | Tree::MapWhile { inner, .. }
+            | Tree::LimitRows { inner, .. } => inner.order(),
         }
     }
 
-    /// How many rows every item is made of, `None` when it depends on the
-    /// item, or when a cursor of the tree is given what it cannot take.
-    ///
-    /// A merge compares sort keys, and a flat map puts the key of the inner
-    /// item after the key of the outer one. Keys of as many rows never
-    /// extend one another, so the concatenation keeps their order; `(9)` and
-    /// `(9)(9)` do not: `(9)(10)` then comes before `(9)(9)(10)`, out of
-    /// order. So the children of a merge and the outer cursor of a flat map
-    /// only hand out items of one size, as an index scan does.
-    fn arity(&self) -> Option<usize> {
-        match self {
-            Tree::Leaf { .. } | Tree::Heads { .. } => Some(1),
-            Tree::Filter { inner, .. }
-            | Tree::Skip { inner, .. }
-            | Tree::MapWhile { inner, .. } => inner.arity(),
-            Tree::Union { children, .. } | Tree::Intersection { children, .. } => {
-                // A merge of nothing has no item: any size.
-                let Some(first) = children.first() else {
-                    return Some(1);
-                };
-                let first = first.arity()?;
-                children
-                    .iter()
-                    .all(|child| child.arity() == Some(first))
-                    .then_some(first)
-            }
-            Tree::FlatMap { outer, inner } => Some(outer.arity()? + inner.arity()?),
-            Tree::Concat { first, second } => {
-                let arity = first.arity()?;
-                (second.arity() == Some(arity)).then_some(arity)
-            }
-        }
-    }
-
-    /// Whether every merge and every flat map of the tree gets items of one
-    /// size, see [`Tree::arity`].
-    fn well_formed(&self) -> bool {
-        match self {
-            Tree::Leaf { .. } | Tree::Heads { .. } => true,
-            Tree::Filter { inner, .. }
-            | Tree::Skip { inner, .. }
-            | Tree::MapWhile { inner, .. } => inner.well_formed(),
-            Tree::Union { children, .. } | Tree::Intersection { children, .. } => {
-                self.arity().is_some() && children.iter().all(Tree::well_formed)
-            }
-            Tree::FlatMap { outer, inner } => {
-                outer.arity().is_some() && outer.well_formed() && inner.well_formed()
-            }
-            Tree::Concat { first, second } => first.well_formed() && second.well_formed(),
-        }
-    }
-
-    /// The leaves of a union of leaves, filtered or not: the tree whose stop
-    /// reason the probes can tell.
-    fn union_leaves(&self) -> Option<Vec<u32>> {
-        let Tree::Union { children, .. } = self else {
-            return None;
-        };
-        children
-            .iter()
-            .map(|child| {
-                let mut node = child;
-                while let Tree::Filter { inner, .. } = node {
-                    node = inner;
-                }
-                match node {
-                    Tree::Leaf { id, .. } => Some(*id),
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
-    /// The table and the slots of the leaves that do not follow a flat map
-    /// item, by leaf number.
+    /// The table and the slots of the leaves, by leaf number.
     fn leaf_ranges(&self) -> LeafRanges {
         let mut ranges = BTreeMap::new();
         self.visit(&mut |node| {
             if let Tree::Leaf {
-                table,
-                lo,
-                hi,
-                relative: None,
-                id,
-                ..
+                table, lo, hi, id, ..
             } = node
             {
                 ranges.insert(*id, (*table, *lo, *hi));
@@ -368,19 +224,8 @@ impl Tree {
             }
             Tree::Heads { .. } => {}
             Tree::Filter { inner, .. }
-            | Tree::Skip { inner, .. }
-            | Tree::MapWhile { inner, .. } => inner.number(next, limits),
-            Tree::Union { children, .. } | Tree::Intersection { children, .. } => children
-                .iter_mut()
-                .for_each(|child| child.number(next, limits)),
-            Tree::FlatMap { outer, inner } => {
-                outer.number(next, limits);
-                inner.number(next, limits);
-            }
-            Tree::Concat { first, second } => {
-                first.number(next, limits);
-                second.number(next, limits);
-            }
+            | Tree::MapWhile { inner, .. }
+            | Tree::LimitRows { inner, .. } => inner.number(next, limits),
         }
     }
 }
@@ -526,22 +371,8 @@ fn keeps(item: &Item, modulo: u64, picky: bool) -> bool {
     (hash(&item.sort) % modulo == 0) == picky
 }
 
-fn leaf_slots(lo: i64, hi: i64, relative: Option<i64>, outer: Option<i64>) -> (i64, i64) {
-    match (relative, outer) {
-        (Some(width), Some(slot)) => (slot, slot + width),
-        _ => (lo, hi),
-    }
-}
-
 /// The bounds of a leaf, as key suffixes: `begin <= suffix < end`.
-fn leaf_bounds(
-    lo: i64,
-    hi: i64,
-    relative: Option<i64>,
-    outer: Option<i64>,
-    edges: (Edge, Edge),
-) -> (Vec<u8>, Vec<u8>) {
-    let (lo, hi) = leaf_slots(lo, hi, relative, outer);
+fn leaf_bounds(lo: i64, hi: i64, edges: (Edge, Edge)) -> (Vec<u8>, Vec<u8>) {
     (edge_key(lo, edges.0), edge_key(hi, edges.1))
 }
 
@@ -550,26 +381,24 @@ fn leaf_bounds(
 type Forest = Vec<BTreeMap<Vec<u8>, (i64, bool)>>;
 
 /// The reference evaluator: one pass, in memory, no cursor code.
-fn eval(tree: &Tree, forest: &Forest, outer: Option<i64>) -> Vec<Item> {
+fn eval(tree: &Tree, forest: &Forest) -> Vec<Item> {
     match tree {
         Tree::Leaf {
             table,
             lo,
             hi,
-            relative,
             dir,
             edges,
             ..
         } => {
             // Plain byte comparisons: what a range read means.
-            let (begin, end) = leaf_bounds(*lo, *hi, *relative, outer, *edges);
+            let (begin, end) = leaf_bounds(*lo, *hi, *edges);
             let mut items: Vec<Item> = forest[*table]
                 .iter()
                 .filter(|(suffix, _)| begin <= **suffix && **suffix < end)
                 .map(|(suffix, (slot, stable))| Item {
                     sort: suffix.clone(),
-                    path: vec![*slot],
-                    tables: vec![*table],
+                    slot: *slot,
                     stable: *stable,
                 })
                 .collect();
@@ -581,12 +410,11 @@ fn eval(tree: &Tree, forest: &Forest, outer: Option<i64>) -> Vec<Item> {
         Tree::Heads { table, lo, hi } => {
             let mut items: Vec<Item> = Vec::new();
             for (suffix, (slot, stable)) in &forest[*table] {
-                let seen = items.last().is_some_and(|item| item.path[0] == *slot);
+                let seen = items.last().is_some_and(|item| item.slot == *slot);
                 if (*lo..*hi).contains(slot) && !seen {
                     items.push(Item {
                         sort: suffix.clone(),
-                        path: vec![*slot],
-                        tables: vec![*table],
+                        slot: *slot,
                         stable: *stable,
                     });
                 }
@@ -597,75 +425,15 @@ fn eval(tree: &Tree, forest: &Forest, outer: Option<i64>) -> Vec<Item> {
             inner,
             modulo,
             picky,
-        } => eval(inner, forest, outer)
+        } => eval(inner, forest)
             .into_iter()
             .filter(|item| keeps(item, *modulo, *picky))
             .collect(),
-        Tree::Skip { inner, count } => eval(inner, forest, outer)
+        Tree::MapWhile { inner, stop } => eval(inner, forest)
             .into_iter()
-            .skip(*count as usize)
+            .take_while(|item| item.slot != *stop)
             .collect(),
-        Tree::MapWhile { inner, stop } => eval(inner, forest, outer)
-            .into_iter()
-            .take_while(|item| item.path.last() != Some(stop))
-            .collect(),
-        Tree::Union { children, dir } => {
-            // The children are strictly ordered: the union is every sort key
-            // once, with the item of the first child that has it.
-            let mut all: BTreeMap<Vec<u8>, Item> = BTreeMap::new();
-            for child in children {
-                for item in eval(child, forest, outer) {
-                    all.entry(item.sort.clone()).or_insert(item);
-                }
-            }
-            let mut items: Vec<Item> = all.into_values().collect();
-            if *dir == Dir::Desc {
-                items.reverse();
-            }
-            items
-        }
-        Tree::Intersection { children, .. } => {
-            let mut results = children.iter().map(|child| eval(child, forest, outer));
-            let first = results.next().unwrap_or_default();
-            let others: Vec<BTreeSet<Vec<u8>>> = results
-                .map(|items| items.into_iter().map(|item| item.sort).collect())
-                .collect();
-            first
-                .into_iter()
-                .filter(|item| others.iter().all(|set| set.contains(&item.sort)))
-                .collect()
-        }
-        Tree::FlatMap {
-            outer: outer_tree,
-            inner,
-        } => eval(outer_tree, forest, outer)
-            .into_iter()
-            .flat_map(|o| {
-                eval(inner, forest, o.path.last().copied())
-                    .into_iter()
-                    .map(move |i| combine(&o, &i))
-            })
-            .collect(),
-        Tree::Concat { first, second } => {
-            let mut items = eval(first, forest, outer);
-            items.extend(eval(second, forest, outer));
-            items
-        }
-    }
-}
-
-fn combine(outer: &Item, inner: &Item) -> Item {
-    let mut sort = outer.sort.clone();
-    sort.extend_from_slice(&inner.sort);
-    let mut path = outer.path.clone();
-    path.extend_from_slice(&inner.path);
-    let mut tables = outer.tables.clone();
-    tables.extend_from_slice(&inner.tables);
-    Item {
-        sort,
-        path,
-        tables,
-        stable: outer.stable && inner.stable,
+        Tree::LimitRows { inner, .. } => eval(inner, forest),
     }
 }
 
@@ -705,7 +473,6 @@ struct Build<'t> {
     /// Counts the leaf cursors built: each has one free initial pass.
     leaves: &'t AtomicU64,
     probes: &'t Mutex<ProbeLog>,
-    scope: Scope,
     shared: &'t Shared,
     /// Whether the leaves keep their own row limit.
     limits: bool,
@@ -716,43 +483,6 @@ struct Build<'t> {
 struct ProbeLog {
     yielded: BTreeSet<u32>,
     exhausted: BTreeSet<u32>,
-    /// The last thing each leaf told its parent: an item (`None`) or a stop.
-    last: BTreeMap<u32, Option<NoNextReason>>,
-}
-
-/// Whether what a leaf tells its parent is in the continuation of the page.
-///
-/// A leaf that reports its range exhausted is never read again by the scan:
-/// a union records the child as `End`, a concatenation moves on to its second
-/// cursor. That only shows in the token when no cursor above looks ahead: a
-/// merge holds the item of each child it did not hand out yet, and resumes the
-/// child before it; a flat map resumes its outer cursor before the item it
-/// is expanding. Below those, a leaf is rightly read again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scope {
-    /// No merge and no flat map above.
-    Root,
-    /// One merge above, and between it and the leaf only cursors that hand
-    /// over what they get (filter, skip, map-while).
-    Merged,
-    /// A cursor above looks ahead.
-    Lookahead,
-}
-
-impl Scope {
-    fn under_merge(self) -> Self {
-        match self {
-            Scope::Root => Scope::Merged,
-            _ => Scope::Lookahead,
-        }
-    }
-
-    fn under_concat(self) -> Self {
-        match self {
-            Scope::Root => Scope::Root,
-            _ => Scope::Lookahead,
-        }
-    }
 }
 
 /// Watches what a leaf hands to its parent, wherever it is in the tree: the
@@ -760,7 +490,7 @@ impl Scope {
 /// what makes every page of any pipeline progress.
 struct Probe<'t, C> {
     inner: C,
-    /// The number of the leaf, when its scope lets the log tell something.
+    /// The number of the leaf, for the log; `None` for a chained leaf.
     id: Option<u32>,
     log: &'t Mutex<ProbeLog>,
     shared: &'t Shared,
@@ -791,13 +521,11 @@ impl<C: Cursor<Item = Item> + Send> Cursor for Probe<'_, C> {
         match &result {
             CursorResult::Next { .. } => {
                 log.yielded.insert(id);
-                log.last.insert(id, None);
             }
             CursorResult::Stop { reason, .. } => {
                 if reason.is_source_exhausted() {
                     log.exhausted.insert(id);
                 }
-                log.last.insert(id, Some(*reason));
             }
         }
         Ok(result)
@@ -808,7 +536,6 @@ impl<'t> Build<'t> {
     fn tree(
         &self,
         tree: &'t Tree,
-        outer: Option<i64>,
         continuation: &Continuation,
     ) -> Result<Dyn<'t>, FdbBindingError> {
         let this = *self;
@@ -819,13 +546,12 @@ impl<'t> Build<'t> {
                 table,
                 lo,
                 hi,
-                relative,
                 dir,
                 edges,
                 id,
                 limit,
             } => {
-                let (begin, end) = leaf_bounds(*lo, *hi, *relative, outer, *edges);
+                let (begin, end) = leaf_bounds(*lo, *hi, *edges);
                 let prefix = &prefixes[*table];
                 let bound = |suffix: Vec<u8>| {
                     let mut key = prefix.clone();
@@ -842,11 +568,10 @@ impl<'t> Build<'t> {
                         _ => plan.options(),
                     })
                     .build(trx)?;
-                let table = *table;
-                let cursor = cursor.map(move |kv: FdbValue| item_of(table, &kv.key()[len..]));
+                let cursor = cursor.map(move |kv: FdbValue| item_of(&kv.key()[len..]));
                 dyn_cursor(Probe {
                     inner: cursor,
-                    id: (this.scope != Scope::Lookahead).then_some(*id),
+                    id: Some(*id),
                     log: this.probes,
                     shared: this.shared,
                     started: false,
@@ -854,7 +579,6 @@ impl<'t> Build<'t> {
             }
             Tree::Heads { table, lo, hi } => {
                 let prefix = &prefixes[*table];
-                let table = *table;
                 let len = prefix.len();
                 let bound = move |slot: i64| {
                     let mut key = prefix.clone();
@@ -874,11 +598,11 @@ impl<'t> Build<'t> {
                     inner: Chained::new(
                         trx,
                         continuation,
-                        |position| Ok(item_of(table, position)),
+                        |position| Ok(item_of(position)),
                         |item: &Item| item.sort.clone(),
                         move |previous: Option<Item>| {
                             let begin = match &previous {
-                                Some(item) => bound(item.path[0] + 1),
+                                Some(item) => bound(item.slot + 1),
                                 None => first.clone(),
                             };
                             let end = end.clone();
@@ -891,7 +615,7 @@ impl<'t> Build<'t> {
                                     ..RangeOption::from((begin.as_slice(), end.as_slice()))
                                 };
                                 let values = trx.get_range(&opt, 1, snapshot).await?;
-                                Ok(values.first().map(|kv| item_of(table, &kv.key()[len..])))
+                                Ok(values.first().map(|kv| item_of(&kv.key()[len..])))
                             }
                         },
                     )?,
@@ -904,106 +628,34 @@ impl<'t> Build<'t> {
             } => {
                 let (modulo, picky) = (*modulo, *picky);
                 dyn_cursor(
-                    this.tree(inner, outer, continuation)?
+                    this.tree(inner, continuation)?
                         .filter(move |item: &Item| keeps(item, modulo, picky)),
                 )
             }
-            Tree::Skip { inner, count } => dyn_cursor(Skip::new(continuation, *count, |c| {
-                this.tree(inner, outer, c)
-            })?),
             Tree::MapWhile { inner, stop } => {
                 let stop = *stop;
                 dyn_cursor(
-                    this.tree(inner, outer, continuation)?
-                        .map_while(move |item: Item| {
-                            (item.path.last() != Some(&stop)).then_some(item)
-                        }),
+                    this.tree(inner, continuation)?
+                        .map_while(move |item: Item| (item.slot != stop).then_some(item)),
                 )
             }
-            Tree::Union { children, dir } => {
-                let below = Build {
-                    scope: this.scope.under_merge(),
-                    ..this
-                };
-                let make = |i: usize, c: &Continuation| below.tree(&children[i], outer, c);
-                match dir {
-                    Dir::Asc => dyn_cursor(Union::new(
-                        continuation,
-                        children.len(),
-                        make,
-                        |item: &Item| item.sort.clone(),
-                    )?),
-                    Dir::Desc => dyn_cursor(Union::new(
-                        continuation,
-                        children.len(),
-                        make,
-                        |item: &Item| Reverse(item.sort.clone()),
-                    )?),
-                }
-            }
-            Tree::Intersection { children, dir } => {
-                let below = Build {
-                    scope: this.scope.under_merge(),
-                    ..this
-                };
-                let make = |i: usize, c: &Continuation| below.tree(&children[i], outer, c);
-                match dir {
-                    Dir::Asc => dyn_cursor(Intersection::new(
-                        continuation,
-                        children.len(),
-                        make,
-                        |item: &Item| item.sort.clone(),
-                    )?),
-                    Dir::Desc => dyn_cursor(Intersection::new(
-                        continuation,
-                        children.len(),
-                        make,
-                        |item: &Item| Reverse(item.sort.clone()),
-                    )?),
-                }
-            }
-            Tree::FlatMap {
-                outer: outer_tree,
-                inner,
-            } => {
-                let inner: &'t Tree = inner;
-                let builder = Build {
-                    scope: Scope::Lookahead,
-                    ..this
-                };
-                dyn_cursor(FlatMap::new(
-                    continuation,
-                    |c| builder.tree(outer_tree, outer, c),
-                    |item: &Item| item.sort.clone(),
-                    move |item: Item, c: &Continuation| {
-                        let cursor = builder.tree(inner, item.path.last().copied(), c)?;
-                        Ok(cursor.map(move |i: Item| combine(&item, &i)))
-                    },
-                )?)
-            }
-            Tree::Concat { first, second } => {
-                let below = Build {
-                    scope: this.scope.under_concat(),
-                    ..this
-                };
-                dyn_cursor(Concat::new(
-                    continuation,
-                    |c| below.tree(first, outer, c),
-                    move |c| below.tree(second, outer, c),
-                )?)
+            // Without `limits`, a row limit is a pass-through (`limit_rows(0)`):
+            // one pass then gives every item, as the reference evaluator does.
+            Tree::LimitRows { inner, limit } => {
+                let limit = if this.limits { *limit } else { 0 };
+                dyn_cursor(this.tree(inner, continuation)?.limit_rows(limit))
             }
         })
     }
 }
 
-/// The item of a row of `table`, from its key suffix `(slot, marker, nonce)`.
-fn item_of(table: usize, suffix: &[u8]) -> Item {
+/// The item of a row, from its key suffix `(slot, marker, nonce)`.
+fn item_of(suffix: &[u8]) -> Item {
     let (slot, marker, _): (i64, String, i64) =
         unpack(suffix).expect("the forest only holds (slot, marker, nonce) keys");
     Item {
         sort: suffix.to_vec(),
-        path: vec![slot],
-        tables: vec![table],
+        slot,
         stable: marker == STABLE,
     }
 }
@@ -1032,7 +684,7 @@ impl CursorWorkload {
         if self.chance(50) { Dir::Asc } else { Dir::Desc }
     }
 
-    fn gen_leaf(&self, dir: Dir, relative: bool) -> Tree {
+    fn gen_leaf(&self, dir: Dir, moving: bool) -> Tree {
         let lo = if self.chance(40) {
             0
         } else {
@@ -1050,7 +702,6 @@ impl CursorWorkload {
                 table,
                 lo,
                 hi: lo,
-                relative: relative.then_some(0),
                 dir,
                 edges: (Edge::Row, Edge::AfterRow),
                 id: 0,
@@ -1068,13 +719,10 @@ impl CursorWorkload {
             table,
             lo,
             hi,
-            relative: relative.then(|| 1 + i64::from(self.rnd(2))),
             dir,
             edges: (edge(), edge()),
             id: 0,
-            // Not below a flat map: built again for every outer item, it
-            // would stop a page per row it reads, whatever the scan returns.
-            limit: if !relative && self.chance(12) {
+            limit: if !moving && self.chance(12) {
                 self.pick(&[1, 1, 2, 3, 5])
             } else {
                 0
@@ -1082,138 +730,34 @@ impl CursorWorkload {
         }
     }
 
-    /// A random tree. `need` asks for strictly ordered items in a direction
-    /// (children of a merge, outer cursor of a flat map); `relative` for leaves
-    /// that follow the item of an enclosing flat map.
-    fn gen_tree(&self, depth: u32, need: Option<Dir>, relative: bool, moving: bool) -> Tree {
-        if depth == 0 || self.chance(25) {
-            if !moving && need != Some(Dir::Desc) && self.chance(20) {
-                let lo = i64::from(self.rnd(TREE_SLOTS as u32));
-                return Tree::Heads {
-                    table: self.rnd(TREE_TABLES as u32) as usize,
-                    lo,
-                    hi: lo + 1 + i64::from(self.rnd((TREE_SLOTS - lo) as u32)),
-                };
+    /// A random tree: a leaf under up to `depth` adapters.
+    fn gen_tree(&self, depth: u32, moving: bool) -> Tree {
+        let mut tree = if !moving && self.chance(20) {
+            let lo = i64::from(self.rnd(TREE_SLOTS as u32));
+            Tree::Heads {
+                table: self.rnd(TREE_TABLES as u32) as usize,
+                lo,
+                hi: lo + 1 + i64::from(self.rnd((TREE_SLOTS - lo) as u32)),
             }
-            return self.gen_leaf(need.unwrap_or_else(|| self.gen_tree_dir()), relative);
-        }
-        let child = |need: Option<Dir>| Box::new(self.gen_tree(depth - 1, need, relative, moving));
-        loop {
-            match self.rnd(8) {
-                0 => {
-                    return Tree::Filter {
-                        inner: child(need),
-                        modulo: 2 + u64::from(self.rnd(6)),
-                        picky: self.chance(50),
-                    };
-                }
-                1 if !moving => {
-                    return Tree::Skip {
-                        inner: child(need),
-                        count: self.pick(&[0, 1, 2, 3, 5, 8, 13]),
-                    };
-                }
-                2 if !moving => {
-                    return Tree::MapWhile {
-                        inner: child(need),
-                        stop: i64::from(self.rnd(TREE_SLOTS as u32 + 4)),
-                    };
-                }
-                3 | 4 => {
-                    let dir = need.unwrap_or_else(|| self.gen_tree_dir());
-                    // Two or three children, and the boundaries: one, none.
-                    let count = if self.chance(3) {
-                        0
-                    } else {
-                        self.pick(&[1, 2, 2, 2, 3, 3, 4])
-                    };
-                    let children = (0..count)
-                        .map(|_| self.gen_tree(depth - 1, Some(dir), relative, moving))
-                        .collect();
-                    return if self.chance(50) {
-                        Tree::Union { children, dir }
-                    } else {
-                        Tree::Intersection { children, dir }
-                    };
-                }
-                5 | 6 => {
-                    let dir = need.unwrap_or_else(|| self.gen_tree_dir());
-                    // Unordered output is fine when nothing needs it ordered.
-                    let inner_dir = match need {
-                        None if self.chance(30) => self.gen_tree_dir(),
-                        _ => dir,
-                    };
-                    // Often over a merge: its continuation holds the
-                    // positions of its other children, no identity.
-                    let outer = if self.chance(40) {
-                        let children = (0..2)
-                            .map(|_| self.gen_tree(depth - 1, Some(dir), relative, moving))
-                            .collect();
-                        Box::new(Tree::Union { children, dir })
-                    } else {
-                        child(Some(dir))
-                    };
-                    return Tree::FlatMap {
-                        outer,
-                        inner: Box::new(self.gen_tree(depth - 1, Some(inner_dir), true, moving)),
-                    };
-                }
-                7 if need.is_none() => {
-                    return Tree::Concat {
-                        first: child(None),
-                        second: child(None),
-                    };
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// A merge or a concatenation of leaves, filtered or not: the shapes whose
-    /// continuation says everything about each leaf, where the probes see
-    /// the most (see [`Scope`]).
-    fn gen_flat_tree(&self) -> Tree {
-        let dir = self.gen_tree_dir();
-        let leaf = |dir: Dir| {
-            let leaf = self.gen_leaf(dir, false);
-            if self.chance(30) {
-                Tree::Filter {
-                    inner: Box::new(leaf),
-                    modulo: 2 + u64::from(self.rnd(4)),
-                    picky: self.chance(30),
-                }
-            } else {
-                leaf
-            }
+        } else {
+            self.gen_leaf(self.gen_tree_dir(), moving)
         };
-        let merge = |count: u32| {
-            let children = (0..count).map(|_| leaf(dir)).collect();
-            if self.chance(75) {
-                Tree::Union { children, dir }
-            } else {
-                Tree::Intersection { children, dir }
-            }
-        };
-        match self.rnd(4) {
-            0 => Tree::Concat {
-                first: Box::new(merge(2)),
-                second: Box::new(leaf(self.gen_tree_dir())),
-            },
-            1 => Tree::Concat {
-                first: Box::new(leaf(self.gen_tree_dir())),
-                second: Box::new(merge(2)),
-            },
-            _ => merge(2 + self.rnd(3)),
-        }
-    }
-
-    /// A chain of up to 80 concatenations: a deep continuation.
-    fn gen_concat_chain(&self) -> Tree {
-        let mut tree = self.gen_leaf(self.gen_tree_dir(), false);
-        for _ in 0..20 + self.rnd(60) {
-            tree = Tree::Concat {
-                first: Box::new(self.gen_leaf(self.gen_tree_dir(), false)),
-                second: Box::new(tree),
+        for _ in 0..self.rnd(depth + 1) {
+            let inner = Box::new(tree);
+            tree = match self.rnd(4) {
+                1 if !moving => Tree::MapWhile {
+                    inner,
+                    stop: i64::from(self.rnd(TREE_SLOTS as u32 + 4)),
+                },
+                2 if !moving => Tree::LimitRows {
+                    inner,
+                    limit: self.pick(&[1, 2, 3, 7]),
+                },
+                _ => Tree::Filter {
+                    inner,
+                    modulo: 2 + u64::from(self.rnd(6)),
+                    picky: self.chance(40),
+                },
             };
         }
         tree
@@ -1352,12 +896,11 @@ impl CursorWorkload {
                 tables
                     .into_iter()
                     .zip(&prefixes)
-                    .enumerate()
-                    .map(|(table, (rows, prefix))| {
+                    .map(|(rows, prefix)| {
                         rows.into_iter()
                             .map(|(key, _)| {
-                                let item = item_of(table, &key[prefix.len()..]);
-                                (item.sort, (item.path[0], item.stable))
+                                let item = item_of(&key[prefix.len()..]);
+                                (item.sort, (item.slot, item.stable))
                             })
                             .collect()
                     })
@@ -1390,7 +933,8 @@ impl CursorWorkload {
         let prefixes = self.tree_prefixes();
         let mut leaf_limits = false;
         tree.visit(&mut |node| {
-            leaf_limits |= matches!(node, Tree::Leaf { limit, .. } if *limit != 0);
+            leaf_limits |= matches!(node, Tree::Leaf { limit, .. } if *limit != 0)
+                || matches!(node, Tree::LimitRows { .. });
         });
         let (shared, clock, prefixes, churn) = (&self.shared, &self.clock, &prefixes, &churn);
         shared
@@ -1419,11 +963,10 @@ impl CursorWorkload {
                         plan,
                         leaves: &leaves,
                         probes: &probes,
-                        scope: Scope::Root,
                         shared,
                         limits: true,
                     };
-                    let mut cursor = build.tree(tree, None, &token)?.limit_rows(plan.wrap_limit);
+                    let mut cursor = build.tree(tree, &token)?.limit_rows(plan.wrap_limit);
                     let drained = drain(
                         &mut cursor,
                         &token,
@@ -1454,7 +997,7 @@ impl CursorWorkload {
                     let stuck = drained.items.is_empty() && next == token;
                     let done = next.is_end() || stuck || drained.items.len() >= MAX_PAGE_ITEMS;
                     if let Some((item, _)) = drained.items.last() {
-                        at.clone_from(&item.path);
+                        at = vec![item.slot];
                     }
                     let probes = probes
                         .into_inner()
@@ -1506,14 +1049,13 @@ impl CursorWorkload {
                         plan,
                         leaves: &leaves,
                         probes: &probes,
-                        scope: Scope::Root,
                         shared,
                         // One pass: nothing stops it.
                         limits: false,
                     };
                     let mut rests = Vec::new();
                     for start in starts {
-                        let mut cursor = build.tree(tree, None, start)?;
+                        let mut cursor = build.tree(tree, start)?;
                         let drained =
                             drain(&mut cursor, start, MAX_PAGE_ITEMS, shared, "tree").await?;
                         rests.push(drained.items.into_iter().map(|(item, _)| item).collect());
@@ -1554,37 +1096,26 @@ impl CursorWorkload {
             full.clone()
         };
         let (tree, expected) = loop {
-            let mut tree = if !moving && self.chance(5) {
-                self.gen_concat_chain()
-            } else if self.chance(20) {
-                self.gen_flat_tree()
-            } else {
-                self.gen_tree(1 + self.rnd(MAX_DEPTH), None, false, moving)
-            };
+            let mut tree = self.gen_tree(MAX_DEPTH, moving);
             tree.number(&mut 0, !moving);
-            let mut flat_maps = 0;
-            tree.visit(&mut |node| flat_maps += usize::from(matches!(node, Tree::FlatMap { .. })));
-            // Before any evaluation: every flat map multiplies the items.
-            if flat_maps <= 2 && tree.well_formed() {
-                let expected = eval(&tree, &forest, None);
-                // With the rows that come and go too, for the moving mode.
-                if expected.len() <= MAX_TREE_ITEMS
-                    && eval(&tree, &full, None).len() <= MAX_TREE_ITEMS
-                {
-                    break (tree, expected);
-                }
+            let expected = eval(&tree, &forest);
+            // With the rows that come and go too, for the moving mode.
+            if expected.len() <= MAX_TREE_ITEMS && eval(&tree, &full).len() <= MAX_TREE_ITEMS {
+                break (tree, expected);
             }
             self.bump("tree_redrawn");
         };
         let what = if moving { "moving" } else { "static" };
-        let union_leaves = tree.union_leaves();
         let leaf_ranges = tree.leaf_ranges();
-        // A page may return one item, or none while it moves (a filter, an
-        // intersection skipping rows); rows written between pages add more.
-        // A leaf with its own row limit stops every page it is read in.
+        // A page may return one item, or none while it moves (a filter);
+        // rows written between pages add more. A row limit, of a leaf or
+        // above it, stops every page it is read in.
         let mut limited = 0;
         tree.visit(&mut |node| {
-            limited += usize::from(matches!(node, Tree::Leaf { limit, .. } if *limit != 0));
+            limited += usize::from(matches!(
+                node,
+                Tree::Leaf { limit: 1.., .. } | Tree::LimitRows { .. }
+            ));
         });
         let max_pages = 8 * (expected.len() + 40) + 150 * limited;
 
@@ -1607,7 +1138,7 @@ impl CursorWorkload {
             let plans: Vec<PagePlan> = (0..burst).map(|_| self.gen_tree_plan(swarm)).collect();
             let at: Vec<i64> = got
                 .last()
-                .map(|(item, _)| item.path.clone())
+                .map(|(item, _)| vec![item.slot])
                 .unwrap_or_default();
             let churn = moving.then(|| (self.gen_mix().0, at.clone(), &leaf_ranges, &finished));
             let pages = match self
@@ -1648,34 +1179,6 @@ impl CursorWorkload {
                     return;
                 }
                 finished.extend(probes.exhausted);
-                // A union stops with the strongest reason of its children: a
-                // child out of budget is never reported as a row limit, which
-                // tells the caller that the page is complete. Unless the
-                // `limit_rows` on top stopped first.
-                let wrapped = plan.wrap_limit != 0 && drained.items.len() >= plan.wrap_limit;
-                if let (Some(leaves), Some(reason)) = (&union_leaves, drained.stop)
-                    && !wrapped
-                    && !reason.is_out_of_band()
-                    && let Some(child) = leaves.iter().find_map(|leaf| {
-                        probes
-                            .last
-                            .get(leaf)
-                            .copied()
-                            .flatten()
-                            .filter(|r| r.is_out_of_band())
-                    })
-                {
-                    self.error(
-                        "CursorTreeStopReason",
-                        format!(
-                            "{what}: page {page_no} stopped by {reason:?} when a child of the union stopped by {child:?}, plan {plan:?}, tree {tree:?}"
-                        ),
-                    );
-                    return;
-                }
-                if union_leaves.is_some() {
-                    self.bump("tree_union_reasons_checked");
-                }
                 if drained.items.len() >= MAX_PAGE_ITEMS {
                     let sample: Vec<String> = drained
                         .items
@@ -1724,7 +1227,7 @@ impl CursorWorkload {
             if moving && self.chance(70) {
                 let at: Vec<i64> = got
                     .last()
-                    .map(|(item, _)| item.path.clone())
+                    .map(|(item, _)| vec![item.slot])
                     .unwrap_or_default();
                 let mut mix = self.gen_mix();
                 let mut mutations = tree_churn(&self.tree_prefixes(), &at, &mut mix);
