@@ -7,13 +7,8 @@
 
 //! Resumable range scans: cursors with continuations and typed stop reasons.
 //!
-//! <div class="warning">
-//!
-//! **Draft** (issue #614). This is a port of the key-value part of the
-//! `FoundationDB` Record Layer `RecordCursor`. The API and the continuation
-//! format are not stable yet.
-//!
-//! </div>
+//! This is a port of the key-value part of the `FoundationDB` Record Layer
+//! `RecordCursor`.
 //!
 //! A [`futures::Stream`] ends with `None`: it cannot say *why* it ended
 //! nor *where* to resume. A [`Cursor`] answers both. Every call to
@@ -67,6 +62,24 @@
 //!   +---------------------------------+   +---------------------------------+
 //!   until a stop with SourceExhausted (continuation End)
 //! ```
+//!
+//! # Examples
+//!
+//! One runnable example per cursor, in `foundationdb/examples`, each paging
+//! across transactions with resume tokens:
+//!
+//! | Example | Shows |
+//! |---|---|
+//! | `cursor_key_value.rs` | [`KeyValueCursor`]: row limit, key-value budget, reverse |
+//! | `cursor_filter_map.rs` | [`CursorExt`]: `filter`, `map`, `map_while`, `limit_rows`, `into_stream` |
+//! | `cursor_skip.rs` | [`Skip`]: an offset that survives a budget stop |
+//! | `cursor_concat.rs` | [`Concat`]: one range, then another |
+//! | `cursor_union.rs` | [`Union`]: OR of index ranges |
+//! | `cursor_intersection.rs` | [`Intersection`]: AND of index ranges |
+//! | `cursor_flat_map.rs` | [`FlatMap`]: outer rows, then the inner rows of each |
+//! | `cursor_chained.rs` | [`Chained`]: distinct values by skip scan |
+//! | `cursor_scan.rs` | [`ScanState`]: a scan and an exactly-once purge across transactions |
+//! | `cursor_index.rs` | all of it: intersection, flat map, a custom [`ContinuationCodec`] |
 //!
 //! # Stop reasons
 //!
