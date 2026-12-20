@@ -27,11 +27,15 @@ use crate::{FdbError, FdbResult, error};
 use crate::error::RetryableError;
 use futures::prelude::*;
 
+/// FoundationDB error `connection_string_invalid`.
+const ERR_CONNECTION_STRING_INVALID: i32 = 2104;
+
 /// Whether any earlier attempt in this run may have committed.
 ///
 /// Once true, this remains true for every subsequent attempt, even if later
 /// attempts fail with errors that are known not to have committed.
 /// Convert it to a boolean with `bool::from` when checking the flag.
+#[derive(Debug, Clone, Copy)]
 pub struct MaybeCommitted(bool);
 
 impl MaybeCommitted {
@@ -53,6 +57,11 @@ impl From<MaybeCommitted> for bool {
 /// Modifications to a database are performed via transactions.
 pub struct Database {
     pub(crate) inner: NonNull<fdb_sys::FDBDatabase>,
+}
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Database").finish_non_exhaustive()
+    }
 }
 unsafe impl Send for Database {}
 unsafe impl Sync for Database {}
@@ -83,6 +92,42 @@ impl Database {
         error::eval(err)?;
         let ptr =
             NonNull::new(v).expect("fdb_create_database to not return null if there is no error");
+        // Safe because the database is constructed in this scope and we know it's
+        // a valid pointer.
+        Ok(unsafe { Self::new_from_pointer(ptr) })
+    }
+
+    /// Create a database from a cluster connection string
+    /// (`description:id@host:port,...`, the content of a cluster file) instead
+    /// of the path of a cluster file.
+    ///
+    /// This avoids writing a cluster file to disk, which is convenient in
+    /// containers, in tests that start a cluster on a random port, or when the
+    /// string comes from a secret store or service discovery. A database opened
+    /// this way has no cluster file to update when the coordinators change: an
+    /// application that keeps it open across such a change must reconnect with
+    /// the new connection string.
+    ///
+    /// If the client was not initialized yet, the network is started with the
+    /// default API version, like [`crate::boot`] would.
+    ///
+    /// The underlying C function exists from FoundationDB 7.3. With an older
+    /// `libfdb_c` installed, this fails with error 2108 (`unsupported_operation`).
+    /// A connection string containing a NUL byte fails with error 2104
+    /// (`connection_string_invalid`).
+    pub fn from_connection_string(connection_string: &str) -> FdbResult<Database> {
+        crate::api::ensure_network_started()?;
+        let create = fdb_sys::late::fdb_create_database_from_connection_string()
+            .ok_or_else(error::unsupported_operation)?;
+        let connection_string = std::ffi::CString::new(connection_string)
+            .map_err(|_| FdbError::from_code(ERR_CONNECTION_STRING_INVALID))?;
+        let mut v: *mut fdb_sys::FDBDatabase = std::ptr::null_mut();
+        // SAFETY: `connection_string` is a valid NUL-terminated string that
+        // outlives the call, and `v` a valid out pointer.
+        error::eval(unsafe { create(connection_string.as_ptr(), &mut v) })?;
+        let ptr = NonNull::new(v).expect(
+            "fdb_create_database_from_connection_string to not return null if there is no error",
+        );
         // Safe because the database is constructed in this scope and we know it's
         // a valid pointer.
         Ok(unsafe { Self::new_from_pointer(ptr) })
@@ -127,6 +172,33 @@ impl Database {
                 fdb_sys::late::fdb_database_get_client_status()
                     .map(|get_client_status| get_client_status(self.inner.as_ptr())),
             )
+        }
+    }
+
+    /// Returns the protocol version of the cluster, as a `u64` (for instance
+    /// `0x0FDB00B074000000` for FoundationDB 7.4).
+    ///
+    /// The future resolves once the cluster's protocol version differs from
+    /// `expected_version`. With `None`, it resolves as soon as the version is
+    /// known. Passing the version returned by a previous call waits for the
+    /// cluster to be upgraded (or downgraded), which lets an application detect
+    /// a client/server mismatch, or wait for an upgrade to finish.
+    ///
+    /// The underlying C function exists from FoundationDB 7.0. With an older
+    /// `libfdb_c` installed, the returned future fails with error 2108
+    /// (`unsupported_operation`).
+    pub fn get_server_protocol(
+        &self,
+        expected_version: Option<u64>,
+    ) -> impl Future<Output = FdbResult<u64>> + Send + Sync + Unpin + use<> {
+        // SAFETY: The C API returns a fresh, owned future containing a uint64.
+        unsafe {
+            crate::future::maybe_unsupported(fdb_sys::late::fdb_database_get_server_protocol().map(
+                |get_server_protocol| {
+                    // 0 asks the C API to resolve immediately.
+                    get_server_protocol(self.inner.as_ptr(), expected_version.unwrap_or(0))
+                },
+            ))
         }
     }
 }
@@ -696,7 +768,7 @@ impl TransactError for FdbError {
     since = "0.13.0",
     note = "use `Database::run` or `Database::runner()` instead; see the `Database::transact` docs for a migration guide"
 )]
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 pub struct TransactOption {
     pub retry_limit: Option<u32>,
     pub time_out: Option<Duration>,

@@ -410,7 +410,7 @@ fn fdb_limit(v: usize) -> std::os::raw::c_int {
 ///     ..RangeOption::from((b"begin".as_ref(), b"end".as_ref()))
 /// };
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RangeOption<'a> {
     /// The beginning of the range.
     pub begin: KeySelector<'a>,
@@ -1680,6 +1680,44 @@ impl Transaction {
             maybe_unsupported::<i64>(
                 fdb_sys::late::fdb_transaction_get_approximate_size()
                     .map(|get_approximate_size| get_approximate_size(self.inner.as_ptr())),
+            )
+        }
+    }
+
+    /// Returns the time, in seconds, this transaction was throttled so far
+    /// because of its tags (see [`TransactionOption::Tag`](crate::options::TransactionOption::Tag) and
+    /// [`TransactionOption::AutoThrottleTag`](crate::options::TransactionOption::AutoThrottleTag)).
+    ///
+    /// The underlying C function exists from FoundationDB 7.3. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
+    pub fn get_tag_throttled_duration(
+        &self,
+    ) -> impl Future<Output = FdbResult<f64>> + Send + Sync + Unpin + use<> {
+        // SAFETY: The C API returns a fresh, owned future containing a double.
+        unsafe {
+            maybe_unsupported::<f64>(
+                fdb_sys::late::fdb_transaction_get_tag_throttled_duration().map(
+                    |get_tag_throttled_duration| get_tag_throttled_duration(self.inner.as_ptr()),
+                ),
+            )
+        }
+    }
+
+    /// Returns the cost of this transaction so far, as the cluster accounts it for
+    /// tag throttling.
+    ///
+    /// This can be called multiple times before the transaction is committed.
+    ///
+    /// The underlying C function exists from FoundationDB 7.3. With an older `libfdb_c`
+    /// installed, the returned future fails with error 2108 (`unsupported_operation`).
+    pub fn get_total_cost(
+        &self,
+    ) -> impl Future<Output = FdbResult<i64>> + Send + Sync + Unpin + use<> {
+        // SAFETY: The C API returns a fresh, owned future containing an int64.
+        unsafe {
+            maybe_unsupported::<i64>(
+                fdb_sys::late::fdb_transaction_get_total_cost()
+                    .map(|get_total_cost| get_total_cost(self.inner.as_ptr())),
             )
         }
     }

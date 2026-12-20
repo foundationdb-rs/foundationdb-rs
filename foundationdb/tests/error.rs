@@ -125,3 +125,53 @@ fn stringified_error_has_no_fdb_error() {
     let err = FdbBindingError::CustomError(layer_err.to_string().into());
     assert!(err.get_fdb_error().is_none());
 }
+
+#[test]
+fn binding_error_display_uses_the_fdb_message() {
+    let error = FdbBindingError::from(FdbError::from_code(1020));
+    let message = FdbError::from_code(1020).message();
+    assert_eq!(error.to_string(), message);
+    let custom = FdbBindingError::new_custom_error(Box::new(LayerError {
+        source: FdbError::from_code(1020),
+    }));
+    assert_eq!(custom.to_string(), format!("layer error: {message}"));
+
+    // Debug carries both the code and the message.
+    let debug = format!("{:?}", FdbError::from_code(1020));
+    assert!(debug.contains("1020") && debug.contains(message), "{debug}");
+}
+
+#[test]
+fn fdb_error_compares_and_hashes_by_code() {
+    use std::collections::HashSet;
+    assert_eq!(FdbError::from_code(1020), FdbError::from_code(1020));
+    assert_ne!(FdbError::from_code(1020), FdbError::from_code(1007));
+    let set: HashSet<_> = [1020, 1020, 1007]
+        .into_iter()
+        .map(FdbError::from_code)
+        .collect();
+    assert_eq!(set.len(), 2);
+}
+
+#[test]
+fn value_types_compare() {
+    use foundationdb::options::{MutationType, StreamingMode, TransactionOption};
+    use foundationdb::{KeySelector, RangeOption};
+    assert_eq!(StreamingMode::WantAll, StreamingMode::WantAll);
+    assert_ne!(MutationType::Add, MutationType::BitAnd);
+    assert_eq!(
+        TransactionOption::Timeout(10),
+        TransactionOption::Timeout(10)
+    );
+    assert_ne!(
+        TransactionOption::Timeout(10),
+        TransactionOption::Timeout(11)
+    );
+    assert_eq!(
+        KeySelector::first_greater_or_equal(&b"a"[..]),
+        KeySelector::first_greater_or_equal(&b"a"[..])
+    );
+    let range = RangeOption::from((&b"a"[..], &b"b"[..]));
+    assert_eq!(range.clone(), range);
+    assert_ne!(range.clone().rev(), range);
+}

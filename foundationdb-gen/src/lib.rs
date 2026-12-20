@@ -21,9 +21,9 @@ impl FdbScope {
         let debug = if self.has_sensitive() { "" } else { ", Debug" };
 
         if with_ty {
-            writeln!(w, "#[derive(Clone{debug})]")?;
+            writeln!(w, "#[derive(Clone, PartialEq, Eq, Hash{debug})]")?;
         } else {
-            writeln!(w, "#[derive(Clone, Copy{debug})]")?;
+            writeln!(w, "#[derive(Clone, Copy, PartialEq, Eq, Hash{debug})]")?;
         }
         writeln!(w, "#[non_exhaustive]")?;
         writeln!(w, "pub enum {name} {{", name = self.name)?;
