@@ -253,6 +253,8 @@ impl Display for FdbBindingError {
             }
             FdbBindingError::CustomError(err) => write!(f, "{err}"),
             FdbBindingError::ClientBudgetExceeded(err) => write!(f, "{err}"),
+            FdbBindingError::ContinuationError(err) => write!(f, "{err}"),
+            FdbBindingError::ScanError(err) => write!(f, "{err}"),
             #[cfg(feature = "recipes-leader-election")]
             FdbBindingError::LeaderElectionError(err) => write!(f, "{err}"),
         }
