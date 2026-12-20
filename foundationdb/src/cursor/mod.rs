@@ -63,11 +63,8 @@
 //!    budget with [`budget_stop`], and can size its reads with
 //!    [`Transaction::client_read_allowance`](crate::Transaction::client_read_allowance).
 //!
-//! The `cursor-testing` feature adds the `testing` module:
-//! an in-memory leaf, a fault injector, and `assert_resumable`, which checks
-//! this contract by stopping the leaves of a cursor everywhere and comparing
-//! the pages with one pass. The crate's `tests/cursor_extension.rs` writes a
-//! concatenation and an ordered union that way.
+//! `examples/cursor_join.rs` writes one this way: the join of two index
+//! ranges on the id, paged across transactions with [`ScanState::track`].
 //!
 //! Cursors nest like iterator adapters. Only the leaves read the database;
 //! every node hands out items with a continuation that nests those of its
@@ -106,6 +103,7 @@
 //! | `cursor_filter_map.rs` | [`CursorExt`]: `filter`, `map`, `map_while`, `limit_rows`, `into_stream` |
 //! | `cursor_chained.rs` | [`Chained`]: distinct values by skip scan |
 //! | `cursor_scan.rs` | [`ScanState`]: a scan and an exactly-once purge across transactions |
+//! | `cursor_join.rs` | a cursor of your own: the join of two indexes, paged with [`ScanState::track`] |
 //!
 //! # Stop reasons
 //!
@@ -134,8 +132,6 @@ mod combinators;
 mod continuation;
 mod kv;
 mod scan;
-#[cfg(feature = "cursor-testing")]
-pub mod testing;
 
 use std::future::Future;
 
