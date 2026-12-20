@@ -257,8 +257,9 @@ impl From<BudgetKind> for NoNextReason {
 ///   key-value or byte limit is *reached*: its next read would exceed it.
 ///
 /// Call it before each read of the leaf. Items it already read are paid
-/// for: hand them out, checking only the time limit if you want, rather
-/// than dropping them, or leaves sharing the budget waste it.
+/// for: hand them out rather than dropping them, or leaves sharing the
+/// budget waste it. Only the time and write limits should still stop those,
+/// as [`KeyValueCursor`] does.
 #[must_use]
 pub fn budget_stop(trx: &crate::Transaction, returned: usize) -> Option<NoNextReason> {
     if returned == 0 {
@@ -362,9 +363,13 @@ impl StickyStop {
     ///
     /// # Panics
     ///
-    /// In debug builds, when a reason other than `SourceExhausted` comes with
-    /// [`Continuation::End`].
+    /// When a reason other than `SourceExhausted` comes with
+    /// [`Continuation::End`]: a scan would end early, without any error.
     pub fn stop<T>(&mut self, reason: NoNextReason, continuation: Continuation) -> CursorResult<T> {
+        assert!(
+            reason.is_source_exhausted() || !continuation.is_end(),
+            "a {reason:?} stop must not carry Continuation::End"
+        );
         let continuation = if reason.is_source_exhausted() {
             Continuation::End
         } else {

@@ -338,10 +338,6 @@ impl ScanState {
     }
 }
 
-/// What one transaction of a scan did, see [`KeyValueCursor::into_page`].
-///
-/// It is applied to its [`ScanState`] with [`ScanState::advance`], only after
-/// the transaction committed.
 /// A cursor whose progress becomes a [`Page`] of a [`ScanState`], see
 /// [`ScanState::track`].
 #[derive(Debug)]
@@ -428,6 +424,9 @@ where
 
 /// The progress of one cursor of a [`ScanState`] in one transaction, from
 /// [`KeyValueCursor::into_page`] or [`Tracked::into_page`].
+///
+/// It is applied to its [`ScanState`] with [`ScanState::advance`], only after
+/// the transaction committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "a page does nothing until it is applied with ScanState::advance"]
 pub struct Page {

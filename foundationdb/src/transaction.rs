@@ -792,6 +792,16 @@ impl Transaction {
             .check(&usage)
     }
 
+    /// [`check_client_budget_ref`](Self::check_client_budget_ref) without the
+    /// read limits: what stops a cursor handing out rows it already read.
+    pub(crate) fn check_client_budget_unread(&self) -> Result<(), BudgetExceeded> {
+        let usage = self.usage();
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .check_unread(&usage)
+    }
+
     /// The read limits of the [`ClientBudget`](crate::ClientBudget) for the
     /// current attempt, with their usage. A cursor of your own uses it to size
     /// a read to what is left, as [`KeyValueCursor`](crate::cursor::KeyValueCursor)

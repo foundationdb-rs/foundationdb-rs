@@ -808,6 +808,96 @@ async fn bad_tokens_are_a_typed_error() -> Result<(), FdbBindingError> {
     cleanup(&db, &subspace).await
 }
 
+/// Rows already read are handed out whatever the read limits say, but the
+/// write limit still stops the cursor at once: each row handed out may make
+/// the caller write more.
+#[tokio::test]
+async fn write_budget_stops_buffered_rows() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "write-budget", 200).await?;
+    for mode in [
+        foundationdb::options::StreamingMode::Iterator,
+        foundationdb::options::StreamingMode::WantAll,
+    ] {
+        let trx = db.create_trx()?;
+        trx.set_client_budget(ClientBudget {
+            max_bytes_written: Some(100),
+            ..ClientBudget::default()
+        });
+        let mut cursor = KeyValueCursor::builder(&subspace).mode(mode).build(&trx)?;
+        let mut after_exceeded = 0;
+        while let Some(kv) = cursor.try_next().await? {
+            if trx.check_client_budget().is_err() {
+                after_exceeded += 1;
+            }
+            trx.clear(kv.key());
+        }
+        assert_eq!(cursor.stop_reason(), Some(NoNextReason::ByteLimitReached));
+        assert!(
+            after_exceeded <= 1,
+            "{mode:?}: {after_exceeded} rows handed out past the write limit"
+        );
+        trx.cancel();
+    }
+    cleanup(&db, &subspace).await
+}
+
+/// A cursor that knows its range is exhausted says so, even when another
+/// read of the transaction spent the budget.
+#[tokio::test]
+async fn exhausted_range_wins_over_a_spent_budget() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "exhausted-budget", 5).await?;
+    let other = fill(&db, "exhausted-budget-other", 20).await?;
+    let trx = db.create_trx()?;
+    trx.set_client_budget(ClientBudget {
+        max_keys_values_fetched: Some(10),
+        ..ClientBudget::default()
+    });
+    let mut cursor = KeyValueCursor::builder(&subspace).build(&trx)?;
+    for _ in 0..5 {
+        assert!(cursor.try_next().await?.is_some());
+    }
+    let (begin, end) = other.range();
+    let _ = trx
+        .get_range(&RangeOption::from((begin, end)), 1, true)
+        .await?;
+    let stop = cursor.next().await?;
+    assert_eq!(stop.reason(), Some(NoNextReason::SourceExhausted));
+    cleanup(&db, &subspace).await?;
+    cleanup(&db, &other).await
+}
+
+/// `[p, strinc(p))` strips `p`: every key of the range starts with it.
+#[tokio::test]
+async fn strip_prefix_accepts_the_strinc_range() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "strinc", 3).await?;
+    let prefix = subspace.bytes().to_vec();
+    let mut end = prefix.clone();
+    *end.last_mut().expect("not empty") += 1;
+    let trx = db.create_trx()?;
+    let collected = KeyValueCursor::builder_range(prefix.clone(), end.clone())
+        .strip_prefix(prefix.clone())
+        .row_limit(nz(2))
+        .build(&trx)?
+        .collect()
+        .await?;
+    assert_eq!(collected.items.len(), 2);
+    let rest = KeyValueCursor::builder_range(prefix.clone(), end)
+        .strip_prefix(prefix.clone())
+        .continuation(collected.continuation.clone())
+        .build(&trx)?
+        .collect()
+        .await?;
+    assert_eq!(rest.items.len(), 1);
+    let Continuation::At(position) = &collected.continuation else {
+        panic!("{:?}", collected.continuation);
+    };
+    assert!(!position.starts_with(&prefix));
+    cleanup(&db, &subspace).await
+}
+
 fn nz(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).expect("a limit is never zero")
 }

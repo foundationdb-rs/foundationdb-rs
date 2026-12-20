@@ -123,6 +123,16 @@ impl ClientBudget {
 
     /// Checks `usage` against these limits, returning the first exceeded one.
     pub(crate) fn check(&self, usage: &AttemptUsage) -> Result<(), BudgetExceeded> {
+        self.check_kinds(usage, true)
+    }
+
+    /// [`check`](Self::check) without the read limits (bytes read, key-values
+    /// fetched): what still stops a cursor handing out rows it already read.
+    pub(crate) fn check_unread(&self, usage: &AttemptUsage) -> Result<(), BudgetExceeded> {
+        self.check_kinds(usage, false)
+    }
+
+    fn check_kinds(&self, usage: &AttemptUsage, reads: bool) -> Result<(), BudgetExceeded> {
         if let Some(limit) = self.time_limit {
             let used = usage.elapsed().as_millis() as u64;
             let limit = limit.as_millis() as u64;
@@ -135,7 +145,7 @@ impl ClientBudget {
             }
         }
 
-        if let Some(limit) = self.max_bytes_read {
+        if let Some(limit) = self.max_bytes_read.filter(|_| reads) {
             let used = usage.bytes_read();
             if used > limit {
                 return Err(BudgetExceeded {
@@ -157,7 +167,7 @@ impl ClientBudget {
             }
         }
 
-        if let Some(limit) = self.max_keys_values_fetched {
+        if let Some(limit) = self.max_keys_values_fetched.filter(|_| reads) {
             let used = usage.keys_values_fetched();
             if used > limit {
                 return Err(BudgetExceeded {

@@ -103,7 +103,8 @@ pub struct KeyValueCursorBuilder {
 impl KeyValueCursorBuilder {
     /// Leaves `prefix` out of the continuations: a token then holds the key
     /// without it, and the prefix is put back on resume. Both bounds must
-    /// start with it. [`KeyValueCursor::builder`] strips its subspace;
+    /// start with it, except an end that is the first key after the prefix
+    /// (`[p, strinc(p))`). [`KeyValueCursor::builder`] strips its subspace;
     /// [`KeyValueCursor::builder_range`] strips nothing by default.
     ///
     /// The prefix is fixed by the code, not derived from the bounds: a scan
@@ -190,7 +191,11 @@ impl KeyValueCursorBuilder {
     /// [`Nested`](Continuation::Nested) one: a continuation of another cursor.
     /// When a bound does not start with the [stripped prefix](Self::strip_prefix).
     pub fn build(self, trx: &Transaction) -> Result<KeyValueCursor<'_>, ContinuationError> {
-        if !self.begin.starts_with(&self.strip) || !self.end.starts_with(&self.strip) {
+        // Every key of the range starts with the prefix when both bounds do,
+        // or when the end is the first key after all of them (`strinc`).
+        let end_fits =
+            self.end.starts_with(&self.strip) || strinc(&self.strip) == Some(self.end.clone());
+        if !self.begin.starts_with(&self.strip) || !end_fits {
             return Err(ContinuationError::new(
                 "both bounds of the range must start with the stripped prefix",
             ));
@@ -269,9 +274,9 @@ impl KeyValueCursorBuilder {
 ///   out-of-band. The cursor checks it before every batch it would fetch,
 ///   except for its first item (the free initial pass), and caps the size of
 ///   each batch to what is left of the byte and key-value allowances. Rows of
-///   a batch already fetched are paid for: only the time limit stops the
+///   a batch already fetched are paid for: the read limits do not stop the
 ///   cursor before it hands them out, so cursors sharing the budget do not
-///   waste it. Usage is recorded when a batch resolves, so a time stop can
+///   waste it; the time and write limits do. Usage is recorded when a batch resolves, so a time stop can
 ///   still overshoot by one batch.
 ///
 /// ```text
@@ -315,7 +320,7 @@ impl KeyValueCursorBuilder {
 /// ```
 pub struct KeyValueCursor<'t> {
     trx: &'t Transaction,
-    /// The bytes shared by both range bounds, stripped from continuations.
+    /// The prefix stripped from continuations, see `strip_prefix`.
     prefix: Vec<u8>,
     reverse: bool,
     options: CursorOptions,
@@ -437,6 +442,16 @@ impl KeyValueCursor<'_> {
         Ok(self.halt(exceeded.kind.into()))
     }
 
+    /// The budget check before the next item: every limit before a fetch,
+    /// only time and bytes written while rows are buffered.
+    fn check_budget(&self, buffered: bool) -> Result<(), BudgetExceeded> {
+        if buffered {
+            self.trx.check_client_budget_unread()
+        } else {
+            self.trx.check_client_budget_ref()
+        }
+    }
+
     async fn next_impl(&mut self) -> Result<CursorResult<FdbValue>, FdbBindingError> {
         if let Some(stop) = self.stopped.replay() {
             return Ok(stop);
@@ -449,15 +464,19 @@ impl KeyValueCursor<'_> {
             // The free initial pass: the first item is never stopped by the
             // budget, so that a page always makes progress.
             let free_pass = self.returned == 0;
-            // Rows already fetched are paid for: only the time limit stops
+            let buffered = self.batch.as_ref().is_some_and(|batch| batch.len() > 0);
+            // Nothing left to hand out nor to fetch: exhausted, whatever the
+            // budget says.
+            if !buffered && !self.more {
+                self.batch = None;
+                return Ok(self.halt(NoNextReason::SourceExhausted));
+            }
+            // Rows already fetched are paid for: the read limits do not stop
             // them. Other cursors of the transaction may have spent the read
             // allowance since this batch was fetched; dropping the batch then
-            // would waste it.
-            let buffered = self.batch.as_ref().is_some_and(|batch| batch.len() > 0);
-            if !free_pass
-                && let Err(exceeded) = self.trx.check_client_budget_ref()
-                && (!buffered || exceeded.kind == BudgetKind::Time)
-            {
+            // would waste it. Time and bytes written still stop at once: each
+            // row handed out may make the caller write more.
+            if !free_pass && let Err(exceeded) = self.check_budget(buffered) {
                 return self.out_of_band(exceeded);
             }
 
@@ -555,4 +574,13 @@ impl Cursor for KeyValueCursor<'_> {
     async fn next(&mut self) -> Result<CursorResult<FdbValue>, FdbBindingError> {
         self.next_impl().await
     }
+}
+
+/// The first key after every key starting with `prefix`, `None` when there
+/// is none (empty, or all `0xff`).
+fn strinc(prefix: &[u8]) -> Option<Vec<u8>> {
+    let end = prefix.iter().rposition(|&byte| byte != 0xff)?;
+    let mut key = prefix[..=end].to_vec();
+    key[end] += 1;
+    Some(key)
 }

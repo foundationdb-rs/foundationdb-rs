@@ -44,8 +44,9 @@ pub enum Continuation {
     #[default]
     Start,
     /// Resume right after this key position. For a key-value cursor, the last
-    /// key it returned *without* the prefix both range bounds share (typically
-    /// the subspace), so a token does not leak it.
+    /// key it returned, without its [stripped prefix](super::KeyValueCursorBuilder::strip_prefix)
+    /// if any (the subspace of [`KeyValueCursor::builder`](super::KeyValueCursor::builder)),
+    /// so a token does not leak it.
     At(Vec<u8>),
     /// One continuation per child of a combinator, in the order of its
     /// children.
