@@ -48,11 +48,14 @@ async fn read_pages(
                 let (token, budget) = (&token, &budget);
                 async move {
                     trx.set_client_budget(budget.clone());
-                    let mut cursor = KeyValueCursor::builder(readings)
+                    let builder = KeyValueCursor::builder(readings)
                         .continuation(Continuation::from_bytes(token)?)
-                        .reverse(reverse)
-                        .row_limit(row_limit)
-                        .build(&trx)?;
+                        .reverse(reverse);
+                    let builder = match row_limit {
+                        Some(limit) => builder.row_limit(limit),
+                        None => builder,
+                    };
+                    let mut cursor = builder.build(&trx)?;
                     let (rows, reason, next) = drain(&mut cursor).await?;
                     let rows: Vec<i64> = rows
                         .iter()

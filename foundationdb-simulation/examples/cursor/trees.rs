@@ -544,10 +544,8 @@ impl<'t> Build<'t> {
                 let cursor = KeyValueCursor::builder_range(bound(begin), bound(end))
                     .reverse(*dir == Dir::Desc)
                     .continuation(continuation.clone())
-                    .options(match *limit {
-                        limit if limit != 0 && this.limits => {
-                            plan.options().row_limit(NonZeroUsize::new(limit))
-                        }
+                    .options(match NonZeroUsize::new(*limit) {
+                        Some(limit) if this.limits => plan.options().row_limit(limit),
                         _ => plan.options(),
                     })
                     .build(trx)?;

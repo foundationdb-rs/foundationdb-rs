@@ -59,12 +59,18 @@ impl CursorOptions {
     }
 
     /// Stop with [`ReturnLimitReached`](NoNextReason::ReturnLimitReached) after
-    /// this many items. `None`, the default, means no limit. A limit is never
-    /// zero: `row_limit(NonZeroUsize::new(n))` reads "no limit" for `n == 0`
-    /// explicitly, where a plain `0` would hide it.
+    /// this many items. There is no limit by default. A limit is never zero:
+    /// a computed page size of 0 cannot turn into "no limit" by accident.
     #[must_use]
-    pub fn row_limit(mut self, row_limit: impl Into<Option<NonZeroUsize>>) -> Self {
-        self.row_limit = row_limit.into();
+    pub fn row_limit(mut self, row_limit: NonZeroUsize) -> Self {
+        self.row_limit = Some(row_limit);
+        self
+    }
+
+    /// Removes the [row limit](Self::row_limit), the default.
+    #[must_use]
+    pub fn no_row_limit(mut self) -> Self {
+        self.row_limit = None;
         self
     }
 
@@ -155,8 +161,15 @@ impl KeyValueCursorBuilder {
 
     /// See [`CursorOptions::row_limit`].
     #[must_use]
-    pub fn row_limit(mut self, row_limit: impl Into<Option<NonZeroUsize>>) -> Self {
+    pub fn row_limit(mut self, row_limit: NonZeroUsize) -> Self {
         self.options = self.options.row_limit(row_limit);
+        self
+    }
+
+    /// See [`CursorOptions::no_row_limit`].
+    #[must_use]
+    pub fn no_row_limit(mut self) -> Self {
+        self.options = self.options.no_row_limit();
         self
     }
 
@@ -300,7 +313,7 @@ impl KeyValueCursorBuilder {
 ///         async move {
 ///             let mut cursor = KeyValueCursor::builder(subspace)
 ///                 .continuation(token.clone())
-///                 .row_limit(NonZeroUsize::new(100))
+///                 .row_limit(NonZeroUsize::new(100).expect("not zero"))
 ///                 .build(&trx)?;
 ///             let mut rows = Vec::new();
 ///             loop {

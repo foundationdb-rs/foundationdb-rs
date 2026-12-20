@@ -637,6 +637,20 @@ pub trait CursorExt: Cursor + Sized {
 
 impl<C: Cursor> CursorExt for C {}
 
+/// A cursor borrowed mutably is a cursor: adapters and
+/// [`collect`](CursorExt::collect) can then run on `&mut cursor` and leave
+/// it to its owner, for [`KeyValueCursor::into_page`] or
+/// [`Tracked::into_page`] afterwards.
+impl<C: Cursor + Send + ?Sized> Cursor for &mut C {
+    type Item = C::Item;
+
+    fn next(
+        &mut self,
+    ) -> impl Future<Output = Result<CursorResult<Self::Item>, FdbBindingError>> + Send {
+        (**self).next()
+    }
+}
+
 type BoxedNext<'a, T> =
     Pin<Box<dyn Future<Output = Result<CursorResult<T>, FdbBindingError>> + Send + 'a>>;
 

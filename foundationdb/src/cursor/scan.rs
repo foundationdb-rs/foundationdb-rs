@@ -13,9 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use foundationdb_tuple::Subspace;
 
 use super::kv::{CursorOptions, KeyValueCursor};
-use super::{
-    Continuation, ContinuationCodec, ContinuationError, Cursor, CursorResult, NoNextReason,
-};
+use super::{Continuation, ContinuationError, Cursor, CursorResult, NoNextReason};
 use crate::{FdbBindingError, Transaction};
 
 /// Gives each [`ScanState`] an identity, so a page of one scan cannot advance
@@ -112,7 +110,7 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 ///             async move {
 ///                 let errors = KeyValueCursor::builder(logs)
 ///                     .continuation(scan.continuation().clone())
-///                     .row_limit(NonZeroUsize::new(100))
+///                     .row_limit(NonZeroUsize::new(100).expect("not zero"))
 ///                     .build(&trx)?
 ///                     .filter(|kv: &FdbValue| kv.value() == b"ERROR");
 ///                 let mut cursor = scan.track(errors);
@@ -137,9 +135,25 @@ static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 /// cursor ([`cursor_with`](Self::cursor_with)).
 ///
 /// A token, [`continuation`](Self::continuation) encoded, holds neither the
-/// range nor the direction: [`resume`](Self::resume) needs the same subspace
-/// again, and [`reverse`](Self::reverse) again for a reverse scan.
-#[derive(Debug, PartialEq, Eq)]
+/// range nor the direction: to resume, build the same state again (same
+/// subspace or range, same prefix, [`reverse`](Self::reverse) again for a
+/// reverse scan) and give it the decoded token with
+/// [`with_continuation`](Self::with_continuation):
+///
+/// ```
+/// # use foundationdb::cursor::*;
+/// # use foundationdb::tuple::Subspace;
+/// # fn example(token: &[u8]) -> Result<(), ContinuationError> {
+/// let scan = ScanState::new(&Subspace::from("events"))
+///     .with_continuation(Continuation::from_bytes(token)?);
+/// # let _ = scan;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Two states are never equal, not even a state and its clone: each is its
+/// own scan.
+#[derive(Debug)]
 pub struct ScanState {
     id: u64,
     /// `None` for a scan of any cursor, see [`ScanState::from_start`].
@@ -219,27 +233,16 @@ impl ScanState {
         }
     }
 
-    /// A scan of `subspace` resuming from a token persisted with
-    /// [`Continuation::to_bytes`].
-    ///
-    /// # Errors
-    ///
-    /// When `token` is not a token of the [`DefaultCodec`](super::DefaultCodec).
-    pub fn resume(subspace: &Subspace, token: &[u8]) -> Result<Self, ContinuationError> {
-        Ok(Self::new(subspace).with_continuation(Continuation::from_bytes(token)?))
-    }
-
-    /// A scan of `subspace` resuming from a token written by `codec`.
-    ///
-    /// # Errors
-    ///
-    /// When `codec` cannot decode `token`.
-    pub fn resume_with<C: ContinuationCodec>(
-        subspace: &Subspace,
-        token: &[u8],
-        codec: C,
-    ) -> Result<Self, C::Error> {
-        Ok(Self::new(subspace).with_continuation(codec.decode(token)?))
+    /// Leaves `prefix` out of the tokens of a [range](Self::range) scan, see
+    /// [`KeyValueCursorBuilder::strip_prefix`](super::KeyValueCursorBuilder::strip_prefix):
+    /// a sub-range of a subspace then does not leak the subspace. Set it
+    /// before the first page, and again on resume. Pages of the scan before
+    /// are foreign to the result.
+    #[must_use]
+    pub fn strip_prefix(mut self, prefix: impl Into<Vec<u8>>) -> Self {
+        self.strip = prefix.into();
+        self.id = next_scan_id();
+        self
     }
 
     /// Resumes from `continuation`, which must come from a scan of the same

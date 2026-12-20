@@ -14,7 +14,7 @@
 //!    same transaction, so that it is exactly-once and can be resumed by
 //!    another process from the stored token.
 
-use foundationdb::cursor::{NoNextReason, ScanState};
+use foundationdb::cursor::{Continuation, NoNextReason, ScanState};
 use foundationdb::tuple::Subspace;
 use foundationdb::*;
 use std::num::NonZeroUsize;
@@ -100,12 +100,13 @@ async fn purge(
     let mut scan = match token {
         Some(token) => {
             println!("  resuming from a stored token of {} bytes", token.len());
-            ScanState::resume(events, &token)?
+            ScanState::new(events).with_continuation(Continuation::from_bytes(&token)?)
         }
         None => ScanState::new(events),
     };
 
-    let options = cursor::CursorOptions::default().row_limit(NonZeroUsize::new(100));
+    let options =
+        cursor::CursorOptions::default().row_limit(NonZeroUsize::new(100).expect("not zero"));
     for _ in 0..max_pages {
         if scan.is_exhausted() {
             break;

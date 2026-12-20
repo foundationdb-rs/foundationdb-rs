@@ -387,7 +387,8 @@ async fn scan_state_spans_transactions() -> Result<(), FdbBindingError> {
     let mut other = ScanState::new(&subspace);
     let page = ScanState::new(&subspace).cursor(&trx)?.into_page();
     assert_eq!(other.advance(page), Err(ScanError::ForeignPage));
-    let resumed = ScanState::resume(&subspace, &scan.continuation().to_bytes())?;
+    let resumed = ScanState::new(&subspace)
+        .with_continuation(Continuation::from_bytes(&scan.continuation().to_bytes())?);
     assert!(resumed.is_exhausted());
 
     Ok(())
@@ -631,7 +632,8 @@ async fn tokens_through_a_custom_codec() -> Result<(), FdbBindingError> {
     }
     assert_eq!(count, 6);
 
-    let scan = ScanState::resume_with(&parents, &codec.encode(&Continuation::End), &codec)?;
+    let scan = ScanState::new(&parents)
+        .with_continuation(codec.decode(&codec.encode(&Continuation::End))?);
     assert!(scan.is_exhausted());
 
     cleanup(&db, &parents).await
@@ -895,6 +897,42 @@ async fn strip_prefix_accepts_the_strinc_range() -> Result<(), FdbBindingError> 
         panic!("{:?}", collected.continuation);
     };
     assert!(!position.starts_with(&prefix));
+    cleanup(&db, &subspace).await
+}
+
+/// `collect` on `&mut cursor` leaves the cursor for its page, and a range
+/// scan with a stripped prefix keeps the prefix out of its tokens.
+#[tokio::test]
+async fn collect_by_ref_then_page_of_a_stripped_range() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "collect-page", 7).await?;
+    let (begin, end) = (subspace.pack(&(2,)), subspace.pack(&(6,)));
+    let new_scan =
+        || ScanState::range(begin.clone(), end.clone()).strip_prefix(subspace.bytes().to_vec());
+    let mut scan = new_scan();
+    let mut ids = Vec::new();
+    while !scan.is_exhausted() {
+        let trx = db.create_trx()?;
+        let options = CursorOptions::default().row_limit(nz(3));
+        let mut cursor = scan.cursor_with(&trx, options)?;
+        let collected = (&mut cursor).collect().await?;
+        for kv in &collected.items {
+            ids.push(
+                subspace
+                    .unpack::<(i64,)>(kv.key())
+                    .expect("a key of the subspace")
+                    .0,
+            );
+        }
+        if let Continuation::At(position) = &collected.continuation {
+            assert!(!position.starts_with(subspace.bytes()));
+        }
+        scan.advance(cursor.into_page())?;
+        // Resume from the token alone, as a new process would.
+        let token = scan.continuation().to_bytes();
+        scan = new_scan().with_continuation(Continuation::from_bytes(&token)?);
+    }
+    assert_eq!(ids, vec![2, 3, 4, 5]);
     cleanup(&db, &subspace).await
 }
 

@@ -325,11 +325,14 @@ impl PagePlan {
     }
 
     pub fn options(&self) -> CursorOptions {
-        CursorOptions::default()
+        let options = CursorOptions::default()
             .snapshot(self.snapshot)
             .mode(self.mode)
-            .row_limit(NonZeroUsize::new(self.row_limit))
-            .target_bytes(self.target_bytes)
+            .target_bytes(self.target_bytes);
+        match NonZeroUsize::new(self.row_limit) {
+            Some(limit) => options.row_limit(limit),
+            None => options,
+        }
     }
 
     /// The budget of the page. Time is always read from the simulator clock:

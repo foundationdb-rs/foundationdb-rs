@@ -1371,8 +1371,11 @@ impl CursorWorkload {
         let scan = if table.subspace_range && span == &table.span {
             match token {
                 None => ScanState::new(&table.subspace),
-                Some((token, Codec::Default)) => ScanState::resume(&table.subspace, token)?,
-                Some((token, codec)) => ScanState::resume_with(&table.subspace, token, codec)?,
+                Some((token, Codec::Default)) => ScanState::new(&table.subspace)
+                    .with_continuation(Continuation::from_bytes(token)?),
+                Some((token, codec)) => {
+                    ScanState::new(&table.subspace).with_continuation(codec.decode(token)?)
+                }
             }
         } else {
             let scan = ScanState::range(span.begin.clone(), span.end.clone());

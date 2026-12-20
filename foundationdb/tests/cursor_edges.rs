@@ -399,7 +399,7 @@ async fn kv_random_paging_matches_model() -> Result<(), FdbBindingError> {
             let cursor = KeyValueCursor::builder_range(begin.clone(), end.clone())
                 .reverse(reverse)
                 .continuation(start.clone())
-                .row_limit(NonZeroUsize::new(row_limit))
+                .options(row_limited(CursorOptions::default(), row_limit))
                 .mode(mode)
                 .target_bytes(target_bytes)
                 .snapshot(snapshot)
@@ -774,4 +774,12 @@ async fn budget_pages_are_not_starved() -> Result<(), FdbBindingError> {
 
 fn nz(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).expect("a limit is never zero")
+}
+
+/// A row limit of `limit`, none for 0.
+fn row_limited(options: CursorOptions, limit: usize) -> CursorOptions {
+    match NonZeroUsize::new(limit) {
+        Some(limit) => options.row_limit(limit),
+        None => options,
+    }
 }
