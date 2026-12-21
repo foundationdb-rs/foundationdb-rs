@@ -771,7 +771,7 @@ impl Transaction {
     /// # Errors
     ///
     /// Returns the first [`BudgetExceeded`] limit found, checked in order:
-    /// time, bytes read, bytes written.
+    /// time, bytes read, bytes written, key-values fetched.
     #[cfg_attr(feature = "trace", tracing::instrument(level = "debug", skip(self)))]
     pub fn check_client_budget(&self) -> Result<(), BudgetExceeded> {
         let budget = self
@@ -780,6 +780,39 @@ impl Transaction {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         budget.check(&self.usage())
+    }
+
+    /// [`check_client_budget`](Self::check_client_budget) without cloning the
+    /// budget, for the per-item checks of the cursors.
+    pub(crate) fn check_client_budget_ref(&self) -> Result<(), BudgetExceeded> {
+        let usage = self.usage();
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .check(&usage)
+    }
+
+    /// [`check_client_budget_ref`](Self::check_client_budget_ref) without the
+    /// read limits: what stops a cursor handing out rows it already read.
+    pub(crate) fn check_client_budget_unread(&self) -> Result<(), BudgetExceeded> {
+        let usage = self.usage();
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .check_unread(&usage)
+    }
+
+    /// The read limits of the [`ClientBudget`](crate::ClientBudget) for the
+    /// current attempt, with their usage. A cursor of your own uses it to size
+    /// a read to what is left, as [`KeyValueCursor`](crate::cursor::KeyValueCursor)
+    /// does; see also [`cursor::budget_stop`](crate::cursor::budget_stop).
+    #[must_use]
+    pub fn client_read_allowance(&self) -> crate::budget::ReadAllowance {
+        let usage = self.usage();
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .read_allowance(&usage)
     }
 
     /// Called to set an option on an FDBTransaction.

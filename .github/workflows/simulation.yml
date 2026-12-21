@@ -12,13 +12,15 @@ jobs:
   # C ABI and SIGSEGV at workload start, see #459). useCAPI=true is set in each
   # test file; a crash makes fdbserver exit non-zero and fails the job.
   simulation74:
-    name: "Simulation 7.4 / ${{ matrix.example }}"
+    name: "Simulation 7.4 / ${{ matrix.label || matrix.example }}"
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - { package: foundationdb-simulation, example: atomic, test_file: test_file_74.toml }
+          - { package: foundationdb-simulation, example: cursor, test_file: test_file_74.toml }
+          - { package: foundationdb-simulation, example: cursor, test_file: test_file_74_chaos.toml, label: cursor-chaos }
           - { package: foundationdb-simulation, example: noop, test_file: test_file.toml }
           - { package: foundationdb-simulation, example: shared, test_file: test_file.toml }
           - { package: foundationdb-simulation-tracing, example: tracing_demo, test_file: test_tracing_demo.toml }

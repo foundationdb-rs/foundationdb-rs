@@ -1,0 +1,54 @@
+# The cursor workload under heavier cluster faults than test_file_74.toml:
+# shards moving under the scans, recoveries, coordinator changes, aggressive
+# reboots and a foreign write load competing with the scans.
+[[test]]
+testTitle = 'CursorWorkloadChaos'
+
+  [[test.workload]]
+    testName = 'External'
+    useCAPI = true
+    libraryName = 'cursor'
+    workloadName = 'CursorWorkload'
+    libraryPath = './target/release/examples'
+    testDuration = 90.0
+    maxRounds = 1000
+    # Every client also scans and writes the table all clients share.
+    commons = true
+
+  [[test.workload]]
+    # Move shards around: range reads cross shard boundaries that change
+    # between and during the pages of a scan
+    testName = 'RandomMoveKeys'
+    testDuration = 60.0
+    meanDelay = 2
+
+  [[test.workload]]
+    testName = 'RandomClogging'
+    testDuration = 60.0
+    swizzle = 1
+
+  [[test.workload]]
+    testName = 'Rollback'
+    testDuration = 60.0
+    meanDelay = 10.0
+
+  [[test.workload]]
+    # Reboot until nothing is left of the original processes
+    testName = 'Attrition'
+    machinesToKill = 10
+    machinesToLeave = 0
+    reboot = true
+    testDuration = 60.0
+
+  [[test.workload]]
+    # Change the coordinators and the configuration under the scans
+    testName = 'ChangeConfig'
+    maxDelayBeforeChange = 60.0
+    coordinators = 'auto'
+
+  [[test.workload]]
+    # A foreign write load, in its own keyspace
+    testName = 'Cycle'
+    nodeCount = 1000
+    transactionsPerSecond = 500.0
+    testDuration = 60.0

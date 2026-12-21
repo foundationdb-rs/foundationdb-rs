@@ -12,6 +12,9 @@ extern crate static_assertions;
 pub mod api;
 #[deny(missing_docs)]
 pub mod budget;
+#[deny(missing_docs)]
+#[warn(clippy::pedantic)]
+pub mod cursor;
 mod database;
 pub mod directory;
 #[deny(missing_docs)]
@@ -53,7 +56,9 @@ pub mod tuple {
     pub use foundationdb_tuple::*;
 }
 
-pub use crate::budget::{AttemptUsage, BudgetExceeded, BudgetKind, ClientBudget, UsageSnapshot};
+pub use crate::budget::{
+    AttemptUsage, BudgetExceeded, BudgetKind, ClientBudget, ReadAllowance, UsageSnapshot,
+};
 pub use crate::database::*;
 pub use crate::env::{Clock, Environment, Rng, SeededRng, WallClock};
 pub use crate::error::{FdbBindingError, RetryDecision, RetryableError};

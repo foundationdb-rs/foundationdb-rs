@@ -137,7 +137,7 @@ The factory must be registered with the corresponding `register_factory` macro.
 
 > **Warning:** Do not use more than one "register macro" per project.
 
-See the `atomic` and `noop` implementations in the `examples/` directory for complete working examples.
+See the `atomic` and `noop` implementations in the `examples/` directory for complete working examples. The `cursor` example is a larger one: a workload that checks the resumable cursors of `foundationdb::cursor` against a reference model, with an operation alphabet, swarm testing and invariants checked during `start` and in `check`.
 
 ## The WorkloadContext
 
