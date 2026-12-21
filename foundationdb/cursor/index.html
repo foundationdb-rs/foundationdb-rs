@@ -1,0 +1,116 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Resumable range scans: cursors with continuations and typed stop reasons."><title>foundationdb::cursor - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2" crossorigin href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-84e720fa.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="foundationdb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.89.0 (29483883e 2025-08-04)" data-channel="1.89.0" data-search-js="search-92309212.js" data-settings-js="settings-5514c975.js" ><script src="../../static.files/storage-4e99c027.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-fd3af306.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-32bb7600.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-6580c154.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="mobile-topbar"><button class="sidebar-menu-toggle" title="show sidebar"></button></nav><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../foundationdb/index.html">foundationdb</a><span class="version">0.12.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module cursor</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#what-is-here" title="What is here">What is here</a></li><li><a href="#writing-your-own-cursor" title="Writing your own cursor">Writing your own cursor</a></li><li><a href="#examples" title="Examples">Examples</a></li><li><a href="#stop-reasons" title="Stop reasons">Stop reasons</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#traits" title="Traits">Traits</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate foundationdb</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><rustdoc-search></rustdoc-search><section id="main-content" class="content"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">foundationdb</a></div><h1>Module <span>cursor</span><button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/foundationdb/cursor/mod.rs.html#8-777">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Resumable range scans: cursors with continuations and typed stop reasons.</p>
+<p>This is a port of the key-value part of the <code>FoundationDB</code> Record Layer
+<code>RecordCursor</code>.</p>
+<p>A [<code>futures::Stream</code>] ends with <code>None</code>: it cannot say <em>why</em> it ended
+nor <em>where</em> to resume. A <a href="trait.Cursor.html" title="trait foundationdb::cursor::Cursor"><code>Cursor</code></a> answers both. Every call to
+<a href="trait.Cursor.html#tymethod.next" title="method foundationdb::cursor::Cursor::next"><code>Cursor::next</code></a> returns a <a href="enum.CursorResult.html" title="enum foundationdb::cursor::CursorResult"><code>CursorResult</code></a>, either an item with the
+<a href="enum.Continuation.html" title="enum foundationdb::cursor::Continuation"><code>Continuation</code></a> that resumes right after it, or a <a href="enum.NoNextReason.html" title="enum foundationdb::cursor::NoNextReason"><code>NoNextReason</code></a> with the
+continuation that resumes where the cursor stopped.</p>
+<h2 id="what-is-here"><a class="doc-anchor" href="#what-is-here">§</a>What is here</h2>
+<ol>
+<li>Leaves: <a href="struct.KeyValueCursor.html" title="struct foundationdb::cursor::KeyValueCursor"><code>KeyValueCursor</code></a>, a scan of a key range in one transaction,
+and <a href="struct.Chained.html" title="struct foundationdb::cursor::Chained"><code>Chained</code></a>, a cursor over an async generator (skip scans). They
+stop on their own when the range is exhausted, when their row limit is
+reached, or when the <a href="../budget/struct.ClientBudget.html" title="struct foundationdb::budget::ClientBudget"><code>ClientBudget</code></a> of the
+transaction is spent (time, bytes, key-values fetched).</li>
+<li>Adapters (<a href="trait.CursorExt.html" title="trait foundationdb::cursor::CursorExt"><code>CursorExt</code></a>): <code>map</code>, <code>filter</code>, <code>map_while</code>, <code>limit_rows</code>,
+<code>collect</code>, <code>into_stream</code>. They pass the continuation of their cursor
+through, so a filtered or mapped scan is still resumable.</li>
+<li><a href="struct.ScanState.html" title="struct foundationdb::cursor::ScanState"><code>ScanState</code></a>: a scan that spans several transactions, with the loop in
+your code. The state lives outside <a href="../struct.Database.html#method.run" title="method foundationdb::Database::run"><code>Database::run</code></a>,
+the closure builds a cursor from it, returns a <a href="struct.Page.html" title="struct foundationdb::cursor::Page"><code>Page</code></a>, and the page is
+applied with <a href="struct.ScanState.html#method.advance" title="method foundationdb::cursor::ScanState::advance"><code>ScanState::advance</code></a> once the run (and so the commit)
+succeeded. It drives a <a href="struct.KeyValueCursor.html" title="struct foundationdb::cursor::KeyValueCursor"><code>KeyValueCursor</code></a> directly, and any other cursor
+through <a href="struct.ScanState.html#method.track" title="method foundationdb::cursor::ScanState::track"><code>ScanState::track</code></a>.</li>
+</ol>
+<p>A <a href="enum.Continuation.html" title="enum foundationdb::cursor::Continuation"><code>Continuation</code></a> is a structured value; how it becomes a token is up to a
+<a href="trait.ContinuationCodec.html" title="trait foundationdb::cursor::ContinuationCodec"><code>ContinuationCodec</code></a>, <a href="struct.DefaultCodec.html" title="struct foundationdb::cursor::DefaultCodec"><code>DefaultCodec</code></a> unless you bring your own.</p>
+<h2 id="writing-your-own-cursor"><a class="doc-anchor" href="#writing-your-own-cursor">§</a>Writing your own cursor</h2>
+<p>Combinators that keep state of their own (a concatenation, an ordered
+merge of index ranges, a nested loop join) are query-plan operators: they
+are not in this crate, but everything needed to write them is public. A
+cursor keeps this contract:</p>
+<ol>
+<li>Once it stopped, it keeps returning the same stop: start
+<a href="trait.Cursor.html#tymethod.next" title="method foundationdb::cursor::Cursor::next"><code>next</code></a> with <a href="struct.StickyStop.html#method.replay" title="method foundationdb::cursor::StickyStop::replay"><code>StickyStop::replay</code></a>.</li>
+<li>A stop carries <a href="enum.Continuation.html#variant.End" title="variant foundationdb::cursor::Continuation::End"><code>Continuation::End</code></a> if and only if its reason is
+<a href="enum.NoNextReason.html#variant.SourceExhausted" title="variant foundationdb::cursor::NoNextReason::SourceExhausted"><code>SourceExhausted</code></a>: stop with
+<a href="struct.StickyStop.html#method.stop" title="method foundationdb::cursor::StickyStop::stop"><code>StickyStop::stop</code></a>.</li>
+<li>The continuation of an item resumes right after <em>that</em> item, not after
+the last thing read: it is never <a href="enum.Continuation.html#variant.End" title="variant foundationdb::cursor::Continuation::End"><code>End</code></a>, and never
+the continuation the cursor started from. The continuation of a stop
+resumes where it stopped.</li>
+<li>Resuming means building the same tree of cursors again from the token.
+A node with children nests their positions with <a href="enum.Continuation.html#method.nest" title="associated function foundationdb::cursor::Continuation::nest"><code>Continuation::nest</code></a>
+and reads them back with <a href="enum.Continuation.html#method.unnest" title="method foundationdb::cursor::Continuation::unnest"><code>Continuation::unnest</code></a>, where
+<a href="enum.Continuation.html#variant.Start" title="variant foundationdb::cursor::Continuation::Start"><code>Start</code></a> and <a href="enum.Continuation.html#variant.End" title="variant foundationdb::cursor::Continuation::End"><code>End</code></a> fan out
+to every child.</li>
+<li>A node merging children that stopped reports
+<a href="enum.NoNextReason.html#method.strongest" title="method foundationdb::cursor::NoNextReason::strongest"><code>NoNextReason::strongest</code></a> when any child may still have items, and
+<a href="enum.NoNextReason.html#method.weakest" title="method foundationdb::cursor::NoNextReason::weakest"><code>NoNextReason::weakest</code></a> when it needs them all.</li>
+<li>A leaf of your own keeps the <em>free initial pass</em> and stops on the
+budget with <a href="fn.budget_stop.html" title="fn foundationdb::cursor::budget_stop"><code>budget_stop</code></a>, and can size its reads with
+<a href="../struct.Transaction.html#method.client_read_allowance" title="method foundationdb::Transaction::client_read_allowance"><code>Transaction::client_read_allowance</code></a>.</li>
+</ol>
+<p>Children whose shape is only known at run time (a merge of as many index
+ranges as the query names) become one type with <a href="trait.CursorExt.html#method.boxed" title="method foundationdb::cursor::CursorExt::boxed"><code>CursorExt::boxed</code></a>. A
+token that does not decode, or does not fit the cursor, is a
+<a href="struct.ContinuationError.html" title="struct foundationdb::cursor::ContinuationError"><code>ContinuationError</code></a>; return it with <code>?</code>, it becomes
+<a href="../enum.FdbBindingError.html#variant.ContinuationError" title="variant foundationdb::FdbBindingError::ContinuationError"><code>FdbBindingError::ContinuationError</code></a>.</p>
+<p><code>examples/cursor_join.rs</code> writes one this way: the join of two index
+ranges on the id, paged across transactions with <a href="struct.ScanState.html#method.track" title="method foundationdb::cursor::ScanState::track"><code>ScanState::track</code></a>.</p>
+<p>Cursors nest like iterator adapters. Only the leaves read the database;
+every node hands out items with a continuation that nests those of its
+children, so the whole tree resumes from one token:</p>
+<div class="example-wrap"><pre class="language-text"><code>           Union (your own)         continuation:
+          /     \                   Nested[ child 0, child 1 ]
+  KeyValueCursor  Filter
+  (index A)       |                 leaf: At(last key returned)
+           KeyValueCursor
+           (index B)</code></pre></div>
+<p>A scan over several transactions, one page each:</p>
+<div class="example-wrap"><pre class="language-text"><code>  token = Start
+  +--------- transaction 1 ---------+   +--------- transaction 2 ---------+
+  | build the cursor from the token |   | build the cursor from the token |
+  | read items until it stops       |--&gt;| read items until it stops       |--&gt; ...
+  |   (budget, row limit, ...)      |   |                                 |
+  | token = its continuation        |   | token = its continuation        |
+  +---------------------------------+   +---------------------------------+
+  until a stop with SourceExhausted (continuation End)</code></pre></div><h2 id="examples"><a class="doc-anchor" href="#examples">§</a>Examples</h2>
+<p>One runnable example per cursor, in <code>foundationdb/examples</code>, each paging
+across transactions with resume tokens:</p>
+<div><table><thead><tr><th>Example</th><th>Shows</th></tr></thead><tbody>
+<tr><td><code>cursor_key_value.rs</code></td><td><a href="struct.KeyValueCursor.html" title="struct foundationdb::cursor::KeyValueCursor"><code>KeyValueCursor</code></a>: row limit, key-value budget, reverse</td></tr>
+<tr><td><code>cursor_filter_map.rs</code></td><td><a href="trait.CursorExt.html" title="trait foundationdb::cursor::CursorExt"><code>CursorExt</code></a>: <code>filter</code>, <code>map</code>, <code>map_while</code>, <code>limit_rows</code>, <code>into_stream</code></td></tr>
+<tr><td><code>cursor_chained.rs</code></td><td><a href="struct.Chained.html" title="struct foundationdb::cursor::Chained"><code>Chained</code></a>: distinct values by skip scan</td></tr>
+<tr><td><code>cursor_scan.rs</code></td><td><a href="struct.ScanState.html" title="struct foundationdb::cursor::ScanState"><code>ScanState</code></a>: a scan, and a purge resumed from a stored token</td></tr>
+<tr><td><code>cursor_join.rs</code></td><td>a cursor of your own: the join of two indexes, paged with <a href="struct.ScanState.html#method.track" title="method foundationdb::cursor::ScanState::track"><code>ScanState::track</code></a></td></tr>
+</tbody></table>
+</div><h2 id="stop-reasons"><a class="doc-anchor" href="#stop-reasons">§</a>Stop reasons</h2>
+<p><a href="enum.NoNextReason.html#variant.SourceExhausted" title="variant foundationdb::cursor::NoNextReason::SourceExhausted"><code>SourceExhausted</code></a> and
+<a href="enum.NoNextReason.html#variant.ReturnLimitReached" title="variant foundationdb::cursor::NoNextReason::ReturnLimitReached"><code>ReturnLimitReached</code></a> are <em>in-band</em>: they
+depend on the data and the query. The others are <em>out-of-band</em>: they depend
+on the environment (how fast the cluster answered, how big the values were)
+and mean “there may be more, resume from the continuation”.</p>
+<div class="example-wrap"><pre class="language-text"><code>  SourceExhausted     nothing left             in-band      continuation End
+  ReturnLimitReached  row limit reached        in-band      resume from it
+  TimeLimitReached    \
+  ScanLimitReached     &gt; ClientBudget spent    out-of-band  resume from it
+  ByteLimitReached    /</code></pre></div>
+<p>Out-of-band limits come from the <a href="../budget/struct.ClientBudget.html" title="struct foundationdb::budget::ClientBudget"><code>ClientBudget</code></a> of the
+transaction. Since usage is accounted per attempt, every cursor on the same
+transaction draws from the same allowance. Each <a href="struct.KeyValueCursor.html" title="struct foundationdb::cursor::KeyValueCursor"><code>KeyValueCursor</code></a> gets one
+<em>free initial pass</em>: it always returns its first item before a budget can
+stop it, so that a multi-transaction scan always makes progress.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.BoxCursor.html" title="struct foundationdb::cursor::BoxCursor">BoxCursor</a></dt><dd>A cursor of any type yielding <code>T</code>, see <a href="trait.CursorExt.html#method.boxed" title="method foundationdb::cursor::CursorExt::boxed"><code>CursorExt::boxed</code></a>.</dd><dt><a class="struct" href="struct.Chained.html" title="struct foundationdb::cursor::Chained">Chained</a></dt><dd>A cursor whose next item is computed from the previous one (<code>ChainedCursor</code>
+in the Record Layer).</dd><dt><a class="struct" href="struct.Collected.html" title="struct foundationdb::cursor::Collected">Collected</a></dt><dd>What <a href="trait.CursorExt.html#method.collect" title="method foundationdb::cursor::CursorExt::collect"><code>CursorExt::collect</code></a> read: the items, why the cursor stopped, and
+where to resume.</dd><dt><a class="struct" href="struct.ContinuationError.html" title="struct foundationdb::cursor::ContinuationError">Continuation<wbr>Error</a></dt><dd>A continuation could not be decoded or does not belong to this cursor.</dd><dt><a class="struct" href="struct.CursorOptions.html" title="struct foundationdb::cursor::CursorOptions">Cursor<wbr>Options</a></dt><dd>Per-cursor read options: they may change from one transaction to the next
+without invalidating a continuation.</dd><dt><a class="struct" href="struct.DefaultCodec.html" title="struct foundationdb::cursor::DefaultCodec">Default<wbr>Codec</a></dt><dd>The codec of <a href="enum.Continuation.html#method.to_bytes" title="method foundationdb::cursor::Continuation::to_bytes"><code>Continuation::to_bytes</code></a>: the continuation packed with the
+tuple layer.</dd><dt><a class="struct" href="struct.Filter.html" title="struct foundationdb::cursor::Filter">Filter</a></dt><dd>See <a href="trait.CursorExt.html#method.filter" title="method foundationdb::cursor::CursorExt::filter"><code>CursorExt::filter</code></a>.</dd><dt><a class="struct" href="struct.KeyValueCursor.html" title="struct foundationdb::cursor::KeyValueCursor">KeyValue<wbr>Cursor</a></dt><dd>A cursor over the key-values of a range, in one transaction.</dd><dt><a class="struct" href="struct.KeyValueCursorBuilder.html" title="struct foundationdb::cursor::KeyValueCursorBuilder">KeyValue<wbr>Cursor<wbr>Builder</a></dt><dd>Builds a <a href="struct.KeyValueCursor.html" title="struct foundationdb::cursor::KeyValueCursor"><code>KeyValueCursor</code></a>, see <a href="struct.KeyValueCursor.html#method.builder" title="associated function foundationdb::cursor::KeyValueCursor::builder"><code>KeyValueCursor::builder</code></a>.</dd><dt><a class="struct" href="struct.LimitRows.html" title="struct foundationdb::cursor::LimitRows">Limit<wbr>Rows</a></dt><dd>See <a href="trait.CursorExt.html#method.limit_rows" title="method foundationdb::cursor::CursorExt::limit_rows"><code>CursorExt::limit_rows</code></a>.</dd><dt><a class="struct" href="struct.Map.html" title="struct foundationdb::cursor::Map">Map</a></dt><dd>See <a href="trait.CursorExt.html#method.map" title="method foundationdb::cursor::CursorExt::map"><code>CursorExt::map</code></a>.</dd><dt><a class="struct" href="struct.MapWhile.html" title="struct foundationdb::cursor::MapWhile">MapWhile</a></dt><dd>See <a href="trait.CursorExt.html#method.map_while" title="method foundationdb::cursor::CursorExt::map_while"><code>CursorExt::map_while</code></a>.</dd><dt><a class="struct" href="struct.Page.html" title="struct foundationdb::cursor::Page">Page</a></dt><dd>The progress of one cursor of a <a href="struct.ScanState.html" title="struct foundationdb::cursor::ScanState"><code>ScanState</code></a> in one transaction, from
+<a href="struct.KeyValueCursor.html#method.into_page" title="method foundationdb::cursor::KeyValueCursor::into_page"><code>KeyValueCursor::into_page</code></a> or <a href="struct.Tracked.html#method.into_page" title="method foundationdb::cursor::Tracked::into_page"><code>Tracked::into_page</code></a>.</dd><dt><a class="struct" href="struct.ScanState.html" title="struct foundationdb::cursor::ScanState">Scan<wbr>State</a></dt><dd>A scan of a key range that spans several transactions.</dd><dt><a class="struct" href="struct.StickyStop.html" title="struct foundationdb::cursor::StickyStop">Sticky<wbr>Stop</a></dt><dd>The stop of a cursor, which sticks: once set, every later call returns it.</dd><dt><a class="struct" href="struct.Tracked.html" title="struct foundationdb::cursor::Tracked">Tracked</a></dt><dd>A cursor whose progress becomes a <a href="struct.Page.html" title="struct foundationdb::cursor::Page"><code>Page</code></a> of a <a href="struct.ScanState.html" title="struct foundationdb::cursor::ScanState"><code>ScanState</code></a>, see
+<a href="struct.ScanState.html#method.track" title="method foundationdb::cursor::ScanState::track"><code>ScanState::track</code></a>.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.Continuation.html" title="enum foundationdb::cursor::Continuation">Continuation</a></dt><dd>Where a cursor resumes.</dd><dt><a class="enum" href="enum.CursorResult.html" title="enum foundationdb::cursor::CursorResult">Cursor<wbr>Result</a></dt><dd>What a <a href="trait.Cursor.html" title="trait foundationdb::cursor::Cursor"><code>Cursor</code></a> returns: an item, or the reason it stopped. Either way
+with the continuation that resumes right after.</dd><dt><a class="enum" href="enum.NoNextReason.html" title="enum foundationdb::cursor::NoNextReason">NoNext<wbr>Reason</a></dt><dd>Why a cursor stopped returning items.</dd><dt><a class="enum" href="enum.ScanError.html" title="enum foundationdb::cursor::ScanError">Scan<wbr>Error</a></dt><dd>A <a href="struct.Page.html" title="struct foundationdb::cursor::Page"><code>Page</code></a> could not be applied to a <a href="struct.ScanState.html" title="struct foundationdb::cursor::ScanState"><code>ScanState</code></a>.</dd></dl><h2 id="traits" class="section-header">Traits<a href="#traits" class="anchor">§</a></h2><dl class="item-table"><dt><a class="trait" href="trait.ContinuationCodec.html" title="trait foundationdb::cursor::ContinuationCodec">Continuation<wbr>Codec</a></dt><dd>Turns a <a href="enum.Continuation.html" title="enum foundationdb::cursor::Continuation"><code>Continuation</code></a> into a token and back.</dd><dt><a class="trait" href="trait.Cursor.html" title="trait foundationdb::cursor::Cursor">Cursor</a></dt><dd>An asynchronous source of items that can say why it stopped and where to
+resume.</dd><dt><a class="trait" href="trait.CursorExt.html" title="trait foundationdb::cursor::CursorExt">Cursor<wbr>Ext</a></dt><dd>Combinators over any <a href="trait.Cursor.html" title="trait foundationdb::cursor::Cursor"><code>Cursor</code></a>. They forward the continuation of the
+cursor they wrap, so a resume needs the same pipeline rebuilt over a cursor
+resumed from that continuation.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.budget_stop.html" title="fn foundationdb::cursor::budget_stop">budget_<wbr>stop</a></dt><dd>Whether a leaf cursor that already returned <code>returned</code> items must stop
+for the <a href="../budget/struct.ClientBudget.html" title="struct foundationdb::budget::ClientBudget"><code>ClientBudget</code></a> of <code>trx</code>, and why.</dd></dl></section></div></main></body></html>

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["BudgetKind"],"struct":["AttemptUsage","BudgetExceeded","ClientBudget","UsageSnapshot"]};
+window.SIDEBAR_ITEMS = {"enum":["BudgetKind"],"struct":["AttemptUsage","BudgetExceeded","ClientBudget","ReadAllowance","UsageSnapshot"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Continuation","CursorResult","NoNextReason","ScanError"],"fn":["budget_stop"],"struct":["BoxCursor","Chained","Collected","ContinuationError","CursorOptions","DefaultCodec","Filter","KeyValueCursor","KeyValueCursorBuilder","LimitRows","Map","MapWhile","Page","ScanState","StickyStop","Tracked"],"trait":["ContinuationCodec","Cursor","CursorExt"]};
