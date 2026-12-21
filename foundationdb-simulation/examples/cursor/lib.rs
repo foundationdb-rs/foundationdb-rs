@@ -18,17 +18,22 @@
 //!   inside one transaction, against a plain range read at the same read
 //!   version.
 //! * `MultiTxnScan`: a read-only `ScanState` scan, one transaction per page.
+//! * `MovingRange`: a `ScanState` scan whose range changes between the pages,
+//!   as a scan "up to now" does.
 //! * `JobStep`: a few pages of an exactly-once `ScanState` job whose position
-//!   is checkpointed in the transaction of its effects.
-//! * `SharedBudget`: two cursors drawing from the budget of one transaction.
+//!   is checkpointed in the transaction of its effects. The effects of a row
+//!   are written before the next one is read, under a budget of bytes written.
+//! * `SharedBudget`: cursors drawing from the budget of one transaction, one
+//!   after the other, and with one left waiting on rows it already read.
 //! * `BadTokens`: hostile tokens and continuations, see the nemeses below.
 //! * `CommonsMutate`, `CommonsScan`: a key range shared by every client under
 //!   concurrent noise, scanned by a plain and by a tracked cursor, see
 //!   `commons`.
-//! * `TreeScan`, `TreeMutate`: random chains of cursors (a key-value or
-//!   `Chained` leaf under `Filter`, `MapWhile` and `LimitRows` adapters)
-//!   against a reference evaluator, see `trees`. Every client completes a minimum of them before
-//!   it ends, however slow the simulator made its transactions.
+//! * `TreeScan`, `TreeMutate`: random trees of cursors (key-value or
+//!   `Chained` leaves under `Filter`, `MapWhile` and `LimitRows` adapters, and
+//!   a join written with the public tools) against a reference evaluator, see
+//!   `trees`. Every client completes a minimum of them before it ends, however
+//!   slow the simulator made its transactions.
 //!
 //! Adversarial inputs: empty suffix (the key equal to the range begin), 0x00
 //! and 0xff bytes, long keys, keys right at the bounds of the range and
@@ -60,7 +65,8 @@
 //!   shared prefix, the free initial pass, every page progresses;
 //! * the budget (`support::check_budget`): a stop names a limit the
 //!   transaction did reach, a page keeps its key budget (one row per leaf
-//!   over it at most), a plain leaf hands out every row it fetched;
+//!   over it at most), a leaf hands out every row it fetched, and a job
+//!   reads no row once it wrote more than its budget;
 //! * a run never fails with an error that is not an error of `FoundationDB`;
 //! * reference model: the pages of a scan, put together, are exactly the rows
 //!   of the model, in order, forward and in reverse; tokens round-trip;
@@ -131,8 +137,8 @@ use std::num::NonZeroUsize;
 
 use support::{
     Codec, PagePlan, PageReads, Shared, Span, Stats, Table, amount, bump, check_budget,
-    check_kv_page, check_page, drain, hex, hex_list, keys_in, leaf, limit_or_all, merge, read_span,
-    reason_counter, through_token,
+    check_kv_page, check_page, drain, drain_with, hex, hex_list, keys_in, leaf, limit_or_all,
+    merge, read_span, reason_counter, through_token,
 };
 
 /// The tree scans every client completes at least, see `start`.
@@ -152,7 +158,8 @@ mod knob {
     pub const PAGED_READ: u32 = 1 << 0;
     pub const MULTI_TXN_SCAN: u32 = 1 << 1;
     pub const JOB: u32 = 1 << 2;
-    // Bits 3 to 8 were the single-transaction combinator operations, now
+    pub const MOVING_RANGE: u32 = 1 << 3;
+    // Bits 4 to 8 were the single-transaction combinator operations, now
     // covered by the random cursor trees (see `trees`).
     pub const SHARED_BUDGET: u32 = 1 << 9;
     pub const OPERATIONS: u32 = (1 << 10) - 1;
@@ -163,6 +170,7 @@ mod knob {
     // What a page may use.
     pub const ROW_LIMIT: u32 = 1 << 13;
     pub const KEY_BUDGET: u32 = 1 << 14;
+    /// Bytes read, and bytes written.
     pub const BYTE_BUDGET: u32 = 1 << 15;
     pub const TIME_BUDGET: u32 = 1 << 16;
     pub const TARGET_BYTES: u32 = 1 << 17;
@@ -186,6 +194,7 @@ enum Op {
     Mutate,
     PagedRead,
     MultiTxnScan,
+    MovingRange,
     JobStep,
     SharedBudget,
     BadTokens,
@@ -202,6 +211,7 @@ impl Op {
             Op::Mutate => (0, 30, "op_mutate"),
             Op::PagedRead => (knob::PAGED_READ, 14, "op_paged_read"),
             Op::MultiTxnScan => (knob::MULTI_TXN_SCAN, 10, "op_multi_txn_scan"),
+            Op::MovingRange => (knob::MOVING_RANGE, 8, "op_moving_range"),
             Op::JobStep => (knob::JOB, 25, "op_job_step"),
             Op::SharedBudget => (knob::SHARED_BUDGET, 6, "op_shared_budget"),
             Op::BadTokens => (knob::BAD_TOKENS, 4, "op_bad_tokens"),
@@ -214,10 +224,11 @@ impl Op {
         }
     }
 
-    const ALL: [Op; 10] = [
+    const ALL: [Op; 11] = [
         Op::Mutate,
         Op::PagedRead,
         Op::MultiTxnScan,
+        Op::MovingRange,
         Op::JobStep,
         Op::SharedBudget,
         Op::BadTokens,
@@ -238,8 +249,12 @@ const FORCED_WITNESSES: &[&str] = &[
     "op_mutate",
     "op_paged_read",
     "op_multi_txn_scan",
+    "op_moving_range",
+    "moving_range_resumes",
     "op_job_step",
+    "job_write_limit_stops",
     "op_shared_budget",
+    "shared_budget_paid_rows",
     "op_bad_tokens",
     "stop_source_exhausted",
     "stop_return_limit",
@@ -261,6 +276,7 @@ const FORCED_WITNESSES: &[&str] = &[
     "tree_node_picky_filter",
     "tree_node_map_while",
     "tree_node_limit_rows",
+    "tree_node_join",
 ];
 
 /// Counters that depend on the faults the simulator injects: reported, never
@@ -576,6 +592,9 @@ impl CursorWorkload {
         }
         if self.has(knob::BYTE_BUDGET) && self.chance(35) {
             plan.max_bytes = Some(self.pick(&[0, 1, 64, 300, 2_000, 10_000]));
+        }
+        if self.has(knob::BYTE_BUDGET) && self.chance(35) {
+            plan.max_written = Some(self.pick(&[0, 1, 64, 150, 300, 1_000]));
         }
         if self.has(knob::TIME_BUDGET) && self.chance(30) {
             plan.time = Some(Duration::from_millis(self.pick(&[0, 1, 5, 50])));
@@ -1107,6 +1126,78 @@ impl CursorWorkload {
         }
     }
 
+    /// A cursor that read its whole range, then was left waiting while two
+    /// others spent more than the budget, still hands out what it read and
+    /// says that its range is exhausted. Naming the budget instead would cost
+    /// one more page, with nothing in it.
+    async fn check_paid_rows(&mut self, db: &SimDatabase) {
+        const WHAT: &str = "paid_rows";
+        let spans = [(); 3].map(|()| self.gen_span(self.rnd(TABLES as u32) as usize));
+        let reverse = self.gen_reverse();
+        let result = {
+            let (shared, clock, spans) = (&self.shared, &self.clock, &spans);
+            shared
+                .run(db, |trx, _| async move {
+                    let [waiting, second, third] = spans;
+                    let rows = read_span(&trx, waiting).await?;
+                    // The second one takes what is left of the budget, one
+                    // row, and the free pass of the third one goes over it.
+                    if rows.is_empty()
+                        || read_span(&trx, second).await?.is_empty()
+                        || read_span(&trx, third).await?.is_empty()
+                    {
+                        return Ok(None);
+                    }
+                    // `Exact`: a batch shorter than its limit is the last one,
+                    // even when the range spans several shards.
+                    let plan = PagePlan {
+                        max_kv: Some(rows.len() as u64 + 1),
+                        mode: StreamingMode::Exact,
+                        ..PagePlan::unlimited()
+                    };
+                    trx.set_client_budget(plan.budget(clock));
+                    let start = Continuation::Start;
+                    let mut waiting_cursor = leaf(&trx, waiting, reverse, &start, &plan)?;
+                    let head = drain(&mut waiting_cursor, &start, 1, shared, WHAT).await?;
+                    for span in [second, third] {
+                        let mut cursor = leaf(&trx, span, reverse, &start, &plan)?;
+                        drain(&mut cursor, &start, 1, shared, WHAT).await?;
+                    }
+                    let rest = drain(
+                        &mut waiting_cursor,
+                        &head.continuation,
+                        usize::MAX,
+                        shared,
+                        WHAT,
+                    )
+                    .await?;
+                    let got: Vec<Vec<u8>> = head
+                        .items
+                        .iter()
+                        .chain(&rest.items)
+                        .map(|(kv, _)| kv.key().to_vec())
+                        .collect();
+                    let expected = keys_in(&rows, waiting, reverse);
+                    Ok::<_, FdbBindingError>(Some((got, expected, rest.stop)))
+                })
+                .await
+        };
+        match result {
+            Ok(None) => {}
+            Ok(Some((got, expected, stop))) => {
+                self.bump("shared_budget_paid_rows");
+                self.expect_same(WHAT, &got, &expected, &format!("reverse {reverse}"));
+                if stop != Some(NoNextReason::SourceExhausted) {
+                    self.error(
+                        "CursorSharedBudgetViolation",
+                        format!("a cursor that read its whole range stopped by {stop:?}"),
+                    );
+                }
+            }
+            Err(error) => self.run_error(WHAT, &error),
+        }
+    }
+
     /// A random continuation tree.
     fn gen_continuation(&self, depth: u32) -> Continuation {
         match self.rnd(if depth >= 3 { 3 } else { 5 }) {
@@ -1576,6 +1667,121 @@ impl CursorWorkload {
         }
     }
 
+    /// The range of the next page of a scan of `whole` that stands at
+    /// `position`: the far bound anywhere past the position, the near one
+    /// anywhere up to it.
+    fn gen_moved(
+        &self,
+        table: usize,
+        whole: &Span,
+        reverse: bool,
+        position: &Continuation,
+    ) -> Span {
+        let table = &self.tables[table];
+        let at = position.position().map(|at| whole.absolute(at));
+        let mut span = whole.clone();
+        // The position of a scan stays inside its range.
+        let after = |key: &[u8]| [key, &[0x00]].concat();
+        let (lowest_end, highest_begin) = match &at {
+            Some(at) => (after(at), at.clone()),
+            None => (after(&whole.begin), whole.begin.clone()),
+        };
+        // Without a position, the near bound is where the scan starts.
+        if !reverse || at.is_some() {
+            let end = table.key(&self.gen_suffix());
+            span.end = end.max(lowest_end).min(whole.end.clone());
+        }
+        if at.is_some() {
+            let begin = table.key(&self.gen_suffix());
+            span.begin = begin.min(highest_begin).max(whole.begin.clone());
+        } else if reverse {
+            let begin = table.key(&self.gen_suffix()).max(whole.begin.clone());
+            if begin < whole.end {
+                span.begin = begin;
+            }
+        }
+        span
+    }
+
+    /// A scan whose range is another one on every page, as when it reads "up
+    /// to now", then the whole range until its end. A token does not depend on
+    /// the bounds it was made under: the rows are those of one scan of the
+    /// whole range.
+    async fn op_moving_range(&mut self, db: &SimDatabase) {
+        const WHAT: &str = "moving_range";
+        let table = self.rnd(TABLES as u32) as usize;
+        let whole = self.gen_span(table);
+        let reverse = self.gen_reverse();
+        let codec = self.gen_codec();
+        let moves = 3 + self.rnd(6) as usize;
+        let page_budget = moves + self.gen_page_budget();
+        let mut position = Continuation::Start;
+        let mut rows = Vec::new();
+        for page_no in 0.. {
+            let last = page_no >= moves;
+            let span = if last {
+                whole.clone()
+            } else {
+                self.gen_moved(table, &whole, reverse, &position)
+            };
+            let plan = if page_no >= page_budget {
+                PagePlan::unlimited()
+            } else {
+                self.gen_plan()
+            };
+            let result = {
+                let (shared, clock) = (&self.shared, &self.clock);
+                let (span, plan, position, codec) = (&span, &plan, &position, &codec);
+                shared
+                    .run(db, |trx, _| async move {
+                        let start = through_token(codec, position, shared, WHAT)?;
+                        let scan = ScanState::range(span.begin.clone(), span.end.clone())
+                            .strip_prefix(span.strip.clone())
+                            .reverse(reverse)
+                            .with_continuation(start.clone());
+                        trx.set_client_budget(plan.budget(clock));
+                        let mut cursor = scan.cursor_with(&trx, plan.options())?;
+                        let drained = drain(&mut cursor, &start, plan.cap, shared, WHAT).await?;
+                        check_kv_page(shared, WHAT, span, &start, &drained, &cursor, plan);
+                        check_budget(
+                            shared,
+                            WHAT,
+                            plan,
+                            drained.items.len(),
+                            drained.stop,
+                            &PageReads::plain_leaf(&trx),
+                        );
+                        // The end of the range of this page is not the end of
+                        // the scan: it goes on after the last row.
+                        let next = match drained.items.last() {
+                            Some((_, at)) => at.clone(),
+                            None => start,
+                        };
+                        let rows: Vec<(Vec<u8>, Vec<u8>)> = drained
+                            .items
+                            .iter()
+                            .map(|(kv, _)| (kv.key().to_vec(), kv.value().to_vec()))
+                            .collect();
+                        Ok::<_, FdbBindingError>((next, rows, drained.continuation.is_end()))
+                    })
+                    .await
+            };
+            let (next, page_rows, exhausted) = match result {
+                Ok(result) => result,
+                Err(error) => return self.run_error(WHAT, &error),
+            };
+            if !position.is_start() && !last {
+                self.bump("moving_range_resumes");
+            }
+            rows.extend(page_rows);
+            position = next;
+            if last && exhausted {
+                break;
+            }
+        }
+        self.expect_model(table, &whole, reverse, &rows, WHAT);
+    }
+
     fn expect_model(
         &mut self,
         table: usize,
@@ -1792,7 +1998,29 @@ impl CursorWorkload {
                     }
                     trx.set_client_budget(plan.budget(clock));
                     let mut cursor = scan.cursor_with(&trx, plan.options())?;
-                    let drained = drain(&mut cursor, start, plan.cap, shared, WHAT).await?;
+                    // The effect of a row is written as the row comes, before
+                    // the next one: what is written counts in the budget.
+                    let seen = job.seen();
+                    let mut read = 0;
+                    let drained =
+                        drain_with(&mut cursor, start, plan.cap, shared, WHAT, |kv: &FdbValue| {
+                            // Whatever the cursor has at hand, a row after the
+                            // first one only comes while the budget allows
+                            // more writes: the overshoot is one row.
+                            let written = trx.attempt_usage().bytes_written;
+                            if read != 0 && plan.max_written.is_some_and(|max| written > max) {
+                                shared.violation(format!(
+                                    "{WHAT}: row {read} handed out after {written} bytes written, plan {plan:?}"
+                                ));
+                            }
+                            read += 1;
+                            trx.atomic_op(
+                                &seen.pack(&(kv.key(),)),
+                                &1i64.to_le_bytes(),
+                                MutationType::Add,
+                            );
+                        })
+                        .await?;
                     check_kv_page(shared, WHAT, span, start, &drained, &cursor, plan);
                     check_budget(
                         shared,
@@ -1806,18 +2034,12 @@ impl CursorWorkload {
                     check_page(shared, WHAT, &page, &drained);
                     trx.clear_client_budget();
 
-                    // The effects, none of them idempotent, the log entry and the
-                    // checkpoint: one transaction.
-                    let seen = job.seen();
+                    // The other effects, none of them idempotent, the log entry
+                    // and the checkpoint: one transaction.
                     let mut rows = Vec::new();
                     let mut sum = 0;
                     for (kv, _) in &drained.items {
                         let amount = amount(kv.value());
-                        trx.atomic_op(
-                            &seen.pack(&(kv.key(),)),
-                            &1i64.to_le_bytes(),
-                            MutationType::Add,
-                        );
                         sum += amount;
                         rows.push((kv.key().to_vec(), amount));
                     }
@@ -1843,6 +2065,10 @@ impl CursorWorkload {
             Ok(PageOutcome::Applied { page, rows }) => {
                 self.bump("pages");
                 self.bump("job_pages");
+                if page.reason() == Some(NoNextReason::ByteLimitReached) && plan.max_bytes.is_none()
+                {
+                    self.bump("job_write_limit_stops");
+                }
                 self.bump(reason_counter(page.reason()));
                 if job.pages > 0 || job.pages_unknown {
                     self.bump("resumes");
@@ -2101,8 +2327,12 @@ impl CursorWorkload {
             Op::Mutate => self.op_mutate(db).await,
             Op::PagedRead => self.op_paged_read(db).await,
             Op::MultiTxnScan => self.op_multi_txn_scan(db).await,
+            Op::MovingRange => self.op_moving_range(db).await,
             Op::JobStep => self.op_job_step(db).await,
-            Op::SharedBudget => self.op_shared_budget(db).await,
+            Op::SharedBudget => {
+                self.op_shared_budget(db).await;
+                self.check_paid_rows(db).await;
+            }
             Op::BadTokens => self.op_bad_tokens(db).await,
             Op::CommonsMutate => self.op_commons_mutate(db).await,
             Op::CommonsScan => self.op_commons_scan(db).await,
@@ -2142,6 +2372,10 @@ impl CursorWorkload {
         let plans = vec![
             PagePlan {
                 row_limit: 2,
+                ..plan()
+            },
+            PagePlan {
+                max_written: Some(64),
                 ..plan()
             },
             PagePlan {

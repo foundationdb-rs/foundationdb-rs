@@ -297,6 +297,9 @@ pub struct PagePlan {
     pub max_kv: Option<u64>,
     /// `ClientBudget::max_bytes_read`.
     pub max_bytes: Option<u64>,
+    /// `ClientBudget::max_bytes_written`: only what writes while it reads can
+    /// go over it, see the jobs.
+    pub max_written: Option<u64>,
     /// `ClientBudget::time_limit`, measured with the simulator clock.
     pub time: Option<Duration>,
     pub target_bytes: usize,
@@ -315,6 +318,7 @@ impl PagePlan {
             row_limit: 0,
             max_kv: None,
             max_bytes: None,
+            max_written: None,
             time: None,
             target_bytes: 0,
             mode: StreamingMode::Iterator,
@@ -342,9 +346,9 @@ impl PagePlan {
         ClientBudget {
             time_limit: self.time,
             max_bytes_read: self.max_bytes,
+            max_bytes_written: self.max_written,
             max_keys_values_fetched: self.max_kv,
             clock: Some(clock.clone()),
-            ..ClientBudget::default()
         }
     }
 
@@ -356,7 +360,9 @@ impl PagePlan {
             NoNextReason::ReturnLimitReached => self.row_limit != 0 || self.wrap_limit != 0,
             NoNextReason::TimeLimitReached => self.time.is_some(),
             NoNextReason::ScanLimitReached => self.max_kv.is_some(),
-            NoNextReason::ByteLimitReached => self.max_bytes.is_some(),
+            NoNextReason::ByteLimitReached => {
+                self.max_bytes.is_some() || self.max_written.is_some()
+            }
             // A reason added after this workload: never expected.
             _ => false,
         }
@@ -464,6 +470,19 @@ pub async fn drain<C: Cursor>(
     shared: &Shared,
     what: &str,
 ) -> Result<Drained<C::Item>, FdbBindingError> {
+    drain_with(cursor, start, cap, shared, what, |_| {}).await
+}
+
+/// [`drain`], with something to do on each item before the next one is read:
+/// what a job writes for a row counts in the budget the cursor checks.
+pub async fn drain_with<C: Cursor>(
+    cursor: &mut C,
+    start: &Continuation,
+    cap: usize,
+    shared: &Shared,
+    what: &str,
+    mut on_item: impl FnMut(&C::Item),
+) -> Result<Drained<C::Item>, FdbBindingError> {
     let mut items = Vec::new();
     let mut last = start.clone();
     loop {
@@ -483,6 +502,7 @@ pub async fn drain<C: Cursor>(
                     shared.violation(format!("{what}: an item came with Continuation::End"));
                 }
                 last = continuation.clone();
+                on_item(&value);
                 items.push((value, continuation));
             }
             CursorResult::Stop {
@@ -675,6 +695,9 @@ pub fn check_budget(
                 .is_some_and(|max| usage.keys_values_fetched >= max),
             NoNextReason::ByteLimitReached => {
                 plan.max_bytes.is_some_and(|max| usage.bytes_read >= max)
+                    || plan
+                        .max_written
+                        .is_some_and(|max| usage.bytes_written > max)
             }
             NoNextReason::TimeLimitReached => plan.time.is_some(),
             NoNextReason::SourceExhausted => true,
