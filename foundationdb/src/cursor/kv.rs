@@ -289,8 +289,8 @@ impl KeyValueCursorBuilder {
 ///   each batch to what is left of the byte and key-value allowances. Rows of
 ///   a batch already fetched are paid for: the read limits do not stop the
 ///   cursor before it hands them out, so cursors sharing the budget do not
-///   waste it; the time and write limits do. Usage is recorded when a batch resolves, so a time stop can
-///   still overshoot by one batch.
+///   waste it; the time and write limits do. Usage is recorded when a batch
+///   resolves, so a time stop can still overshoot by one batch.
 ///
 /// ```text
 /// max_keys_values_fetched = 2, several cursors on one transaction:
@@ -502,9 +502,6 @@ impl KeyValueCursor<'_> {
                 });
             }
             self.batch = None;
-            if !self.more {
-                return Ok(self.halt(NoNextReason::SourceExhausted));
-            }
 
             // Size the batch to what the budget still allows.
             let allowance = self.trx.client_read_allowance();

@@ -394,8 +394,6 @@ async fn scan_state_spans_transactions() -> Result<(), FdbBindingError> {
     Ok(())
 }
 
-/// Tokens through a codec of the application: the binding check of the
-/// relational layer, which refuses the token of another query.
 /// Two leaves on one transaction share the key-value budget without wasting
 /// it: rows a leaf already fetched are handed out even once the other leaf
 /// spent the rest.
@@ -589,6 +587,8 @@ async fn scan_state_tracks_any_cursor() -> Result<(), FdbBindingError> {
     cleanup(&db, &subspace).await
 }
 
+/// Tokens through a codec of the application: the binding check of the
+/// relational layer, which refuses the token of another query.
 #[tokio::test]
 async fn tokens_through_a_custom_codec() -> Result<(), FdbBindingError> {
     struct QueryBound(u64);
@@ -933,6 +933,32 @@ async fn collect_by_ref_then_page_of_a_stripped_range() -> Result<(), FdbBinding
         scan = new_scan().with_continuation(Continuation::from_bytes(&token)?);
     }
     assert_eq!(ids, vec![2, 3, 4, 5]);
+    cleanup(&db, &subspace).await
+}
+
+/// `map_while` ends the scan by itself: tracked, its end is the end of the
+/// scan, and nothing past it is read by a later page.
+#[tokio::test]
+async fn tracked_map_while_ends_the_scan() -> Result<(), FdbBindingError> {
+    let db = common::database().await?;
+    let subspace = fill(&db, "tracked-map-while", 10).await?;
+    let mut scan = ScanState::from_start();
+    let mut ids = Vec::new();
+    while !scan.is_exhausted() {
+        let trx = db.create_trx()?;
+        let rows = KeyValueCursor::builder(&subspace)
+            .continuation(scan.continuation().clone())
+            .row_limit(nz(2))
+            .build(&trx)?
+            .map_while(|kv: FdbValue| {
+                let (id,) = subspace.unpack::<(i64,)>(kv.key()).ok()?;
+                (id != 3).then_some(id)
+            });
+        let mut cursor = scan.track(rows);
+        ids.extend((&mut cursor).collect().await?.items);
+        scan.advance(cursor.into_page())?;
+    }
+    assert_eq!(ids, vec![0, 1, 2]);
     cleanup(&db, &subspace).await
 }
 

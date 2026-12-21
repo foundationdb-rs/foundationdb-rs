@@ -237,7 +237,8 @@ impl ScanState {
     /// [`KeyValueCursorBuilder::strip_prefix`](super::KeyValueCursorBuilder::strip_prefix):
     /// a sub-range of a subspace then does not leak the subspace. Set it
     /// before the first page, and again on resume. Pages of the scan before
-    /// are foreign to the result.
+    /// are foreign to the result. No effect on a state
+    /// [`from_start`](Self::from_start): the cursors you build strip their own.
     #[must_use]
     pub fn strip_prefix(mut self, prefix: impl Into<Vec<u8>>) -> Self {
         self.strip = prefix.into();

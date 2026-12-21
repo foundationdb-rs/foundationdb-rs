@@ -209,6 +209,7 @@ pub struct ReadAllowance {
 
 /// Which [`ClientBudget`] limit was exceeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BudgetKind {
     /// [`ClientBudget::time_limit`], in milliseconds.
     Time,
@@ -239,8 +240,8 @@ impl fmt::Display for BudgetKind {
 pub struct BudgetExceeded {
     /// The limit that was exceeded.
     pub kind: BudgetKind,
-    /// What the attempt used, milliseconds for [`BudgetKind::Time`], bytes
-    /// otherwise.
+    /// What the attempt used: milliseconds for [`BudgetKind::Time`],
+    /// key-values for [`BudgetKind::KeysValuesFetched`], bytes otherwise.
     pub used: u64,
     /// The configured limit, in the same unit as `used`.
     pub limit: u64,

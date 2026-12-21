@@ -11,8 +11,9 @@
 //! 1. A read-only scan, rows leaving each transaction through its return
 //!    value, with a key-value budget forcing several pages.
 //! 2. A purge that clears what it reads and checkpoints its position in the
-//!    same transaction, so that it is exactly-once and can be resumed by
-//!    another process from the stored token.
+//!    same transaction, so that another process can resume it from the stored
+//!    token. Replaying a page is harmless here because clears are idempotent;
+//!    see the comment in `purge` for effects that are not.
 
 use foundationdb::cursor::{Continuation, NoNextReason, ScanState};
 use foundationdb::tuple::Subspace;
@@ -119,8 +120,14 @@ async fn purge(
                     while let Some(kv) = cursor.try_next().await? {
                         trx.clear(kv.key());
                     }
-                    // Exactly-once: the position commits with the clears, so a
-                    // replay after `commit_unknown_result` is harmless.
+                    // The position commits with the clears: the stored token
+                    // never runs ahead of the work, nor behind it.
+                    //
+                    // The runner may still replay this closure after a
+                    // `commit_unknown_result` that did commit. Clearing twice
+                    // is harmless. An effect that is not idempotent (a counter,
+                    // an append) must also read the checkpoint in this
+                    // transaction, and start from it instead of `scan`.
                     trx.set(checkpoint, &cursor.continuation().to_bytes());
                     Ok::<_, FdbBindingError>(cursor.into_page())
                 }

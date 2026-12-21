@@ -109,7 +109,7 @@
 //! | `cursor_key_value.rs` | [`KeyValueCursor`]: row limit, key-value budget, reverse |
 //! | `cursor_filter_map.rs` | [`CursorExt`]: `filter`, `map`, `map_while`, `limit_rows`, `into_stream` |
 //! | `cursor_chained.rs` | [`Chained`]: distinct values by skip scan |
-//! | `cursor_scan.rs` | [`ScanState`]: a scan and an exactly-once purge across transactions |
+//! | `cursor_scan.rs` | [`ScanState`]: a scan, and a purge resumed from a stored token |
 //! | `cursor_join.rs` | a cursor of your own: the join of two indexes, paged with [`ScanState::track`] |
 //!
 //! # Stop reasons
@@ -431,18 +431,22 @@ impl<T> CursorResult<T> {
     ///
     /// # Panics
     ///
-    /// In debug builds, if `reason` is
-    /// [`SourceExhausted`](NoNextReason::SourceExhausted) and `continuation` is
-    /// not [`End`](Continuation::End), or the other way around. In release
-    /// builds the exhausted reason forces [`End`](Continuation::End).
+    /// When a reason other than
+    /// [`SourceExhausted`](NoNextReason::SourceExhausted) comes with
+    /// [`End`](Continuation::End): a scan would end early, without any error.
+    /// In debug builds, also when `SourceExhausted` comes with another
+    /// continuation; release builds then force [`End`](Continuation::End).
     #[must_use]
     pub fn stop(reason: NoNextReason, continuation: Continuation) -> Self {
-        debug_assert_eq!(
-            reason.is_source_exhausted(),
-            continuation.is_end(),
-            "a stop has an end continuation if and only if the source is exhausted"
+        assert!(
+            reason.is_source_exhausted() || !continuation.is_end(),
+            "a {reason:?} stop must not carry Continuation::End"
         );
         if reason.is_source_exhausted() {
+            debug_assert!(
+                continuation.is_end(),
+                "an exhausted stop must carry Continuation::End"
+            );
             return Self::exhausted();
         }
         CursorResult::Stop {
@@ -641,6 +645,13 @@ impl<C: Cursor> CursorExt for C {}
 /// [`collect`](CursorExt::collect) can then run on `&mut cursor` and leave
 /// it to its owner, for [`KeyValueCursor::into_page`] or
 /// [`Tracked::into_page`] afterwards.
+///
+/// The page of a borrowed cursor only knows what that cursor did. An adapter
+/// that ends the scan by itself ([`map_while`](CursorExt::map_while), or one
+/// of your own) must not be run on a borrowed leaf whose page is then used:
+/// the leaf is not exhausted, and the scan would go on past the end the
+/// adapter saw. Give the whole pipeline to [`ScanState::track`] instead, and
+/// take the page from the [`Tracked`].
 impl<C: Cursor + Send + ?Sized> Cursor for &mut C {
     type Item = C::Item;
 
@@ -688,6 +699,7 @@ impl<T> Cursor for BoxCursor<'_, T> {
 /// What [`CursorExt::collect`] read: the items, why the cursor stopped, and
 /// where to resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Collected<T> {
     /// Every item, in order.
     pub items: Vec<T>,

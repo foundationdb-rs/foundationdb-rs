@@ -311,7 +311,9 @@ impl DefaultCodec {
                         if count > elements.len() {
                             return Err(malformed());
                         }
-                        open.push((Vec::with_capacity(count), count));
+                        // No `with_capacity(count)`: a hostile token can claim
+                        // that many children again at every level.
+                        open.push((Vec::new(), count));
                         continue;
                     }
                     Continuation::Nested(Vec::new())
