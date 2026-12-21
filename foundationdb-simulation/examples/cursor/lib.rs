@@ -16,7 +16,8 @@
 //!   between the pages of the multi-transaction job below).
 //! * `PagedRead`: a `KeyValueCursor` resumed page after page from its token
 //!   inside one transaction, against a plain range read at the same read
-//!   version.
+//!   version. Then a cursor read that another transaction writes over: it
+//!   conflicts unless it was a snapshot one.
 //! * `MultiTxnScan`: a read-only `ScanState` scan, one transaction per page.
 //! * `MovingRange`: a `ScanState` scan whose range changes between the pages,
 //!   as a scan "up to now" does.
@@ -66,7 +67,10 @@
 //! * the budget (`support::check_budget`): a stop names a limit the
 //!   transaction did reach, a page keeps its key budget (one row per leaf
 //!   over it at most), a leaf hands out every row it fetched, and a job
-//!   reads no row once it wrote more than its budget;
+//!   reads no row once it wrote more than its budget; the usage the budget
+//!   is compared with counts the rows that were read;
+//! * isolation: a transaction conflicts on what its cursors read, unless they
+//!   are snapshot cursors;
 //! * a run never fails with an error that is not an error of `FoundationDB`;
 //! * reference model: the pages of a scan, put together, are exactly the rows
 //!   of the model, in order, forward and in reverse; tokens round-trip;
@@ -132,11 +136,11 @@ use foundationdb_simulation::{
     Metric, Metrics, RustWorkload, Severity, SimDatabase, SingleRustWorkload, WorkloadContext,
     details, register_workload,
 };
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use std::num::NonZeroUsize;
 
 use support::{
-    Codec, PagePlan, PageReads, Shared, Span, Stats, Table, amount, bump, check_budget,
+    Codec, ENDLESS, PagePlan, PageReads, Shared, Span, Stats, Table, amount, bump, check_budget,
     check_kv_page, check_page, drain, drain_with, hex, hex_list, keys_in, leaf, limit_or_all,
     merge, read_span, reason_counter, through_token,
 };
@@ -293,6 +297,9 @@ const PROBABILISTIC_WITNESSES: &[&str] = &[
     "tree_deep_scans",
     "mutation_resume_key",
     "mutation_clear_range",
+    "read_conflicts_seen",
+    "snapshot_reads_without_conflict",
+    "read_conflicts_unknown",
     "stop_time_limit",
     "job_replays_detected",
     "retried_attempts",
@@ -672,7 +679,13 @@ impl CursorWorkload {
         // Only an error of FoundationDB says nothing about the cursors: any
         // other one is a cursor that failed, or that refused a continuation
         // the workload got from a cursor.
-        if error.get_fdb_error().is_none() {
+        // And so is an error of the 2000s: the client refusing a call, as a
+        // range read whose options make no sense. Faults never give those.
+        let refused_call = |code: i32| (2000..3000).contains(&code);
+        if error
+            .get_fdb_error()
+            .is_none_or(|error| refused_call(error.code()))
+        {
             self.error("CursorUnexpectedError", format!("{what}: {error:?}"));
             return;
         }
@@ -966,7 +979,7 @@ impl CursorWorkload {
                             plan,
                             drained.items.len(),
                             drained.stop,
-                            &PageReads::plain_leaf(&trx),
+                            &PageReads::plain_leaf(&trx, &drained),
                         );
                         check_page(shared, WHAT, &cursor.into_page(), &drained);
                         bump(&mut stats, "pages");
@@ -988,6 +1001,9 @@ impl CursorWorkload {
                     let stream: Vec<Vec<u8>> =
                         leaf(&trx, span, reverse, &Continuation::Start, &unlimited)?
                             .into_stream()
+                            // A stream that never ends fails the comparison
+                            // below instead of filling the memory.
+                            .take(ENDLESS)
                             .map_ok(|kv| kv.key().to_vec())
                             .try_collect()
                             .await?;
@@ -1044,20 +1060,28 @@ impl CursorWorkload {
                     trx.set_client_budget(plan.budget(clock));
                     let start = Continuation::Start;
                     let mut first = leaf(&trx, span_a, reverse_a, &start, &plan)?;
-                    let mut second = leaf(&trx, span_b, reverse_b, &start, &plan)?;
+                    let second = leaf(&trx, span_b, reverse_b, &start, &plan)?;
                     let first = drain(&mut first, &start, usize::MAX, shared, WHAT).await?;
-                    let second = drain(&mut second, &start, usize::MAX, shared, WHAT).await?;
+                    // The second one with `collect`: the same cursor read to
+                    // its stop, which it must report as `next` gave it.
+                    let second = second.collect().await?;
                     trx.clear_client_budget();
-                    let keys = |drained: &support::Drained<FdbValue>| -> Vec<Vec<u8>> {
-                        drained
-                            .items
-                            .iter()
-                            .map(|(kv, _)| kv.key().to_vec())
-                            .collect()
+                    let resume = match second.items.last() {
+                        _ if second.reason.is_source_exhausted() => Continuation::End,
+                        Some(kv) => Continuation::At(kv.key()[span_b.strip.len()..].to_vec()),
+                        None => start,
                     };
+                    if second.continuation != resume {
+                        shared.violation(format!(
+                            "{WHAT}: collect stopped by {:?} at {:?}, expected {resume:?}",
+                            second.reason, second.continuation
+                        ));
+                    }
+                    let first_keys = first.items.iter().map(|(kv, _)| kv.key().to_vec());
+                    let second_keys = second.items.iter().map(|kv| kv.key().to_vec());
                     Ok::<_, FdbBindingError>((
-                        (rows_a, keys(&first), first.stop),
-                        (rows_b, keys(&second), second.stop),
+                        (rows_a, first_keys.collect::<Vec<_>>(), first.stop),
+                        (rows_b, second_keys.collect::<Vec<_>>(), Some(second.reason)),
                     ))
                 })
                 .await
@@ -1198,6 +1222,75 @@ impl CursorWorkload {
         }
     }
 
+    /// A cursor reads at the isolation it was asked for: what a plain one
+    /// read is in the read conflict range of its transaction, a snapshot one
+    /// adds nothing to it.
+    ///
+    /// A transaction reads a few rows with a cursor; another one then writes
+    /// the last row read again (same value: the model does not move); the
+    /// first one writes too, and commits. It must fail if and only if its
+    /// cursor was not a snapshot one. Any other error of the commit (the
+    /// simulator injects some) proves nothing.
+    async fn check_read_conflicts(&mut self, db: &SimDatabase) {
+        const WHAT: &str = "read_conflicts";
+        /// `not_committed`: the transaction conflicts with another one.
+        const NOT_COMMITTED: i32 = 1020;
+        let table = self.rnd(TABLES as u32) as usize;
+        let span = self.gen_span(table);
+        let reverse = self.gen_reverse();
+        let plan = PagePlan {
+            snapshot: self.chance(50),
+            cap: 1 + self.rnd(3) as usize,
+            ..self.gen_plan()
+        };
+        let reader = match db.create_trx() {
+            Ok(reader) => reader,
+            Err(error) => return self.run_error(WHAT, &error.into()),
+        };
+        let start = Continuation::Start;
+        let read = async {
+            let mut cursor = leaf(&reader, &span, reverse, &start, &plan)?;
+            drain(&mut cursor, &start, plan.cap, &self.shared, WHAT).await
+        };
+        let drained = match read.await {
+            Ok(drained) => drained,
+            Err(error) => return self.run_error(WHAT, &error),
+        };
+        let Some((row, _)) = drained.items.last() else {
+            return;
+        };
+        let (key, value) = (row.key().to_vec(), row.value().to_vec());
+        if !self
+            .commit(
+                db,
+                WHAT,
+                &[Mutation::Set(table, key.clone(), value.clone())],
+            )
+            .await
+        {
+            return;
+        }
+        reader.set(&key, &value);
+        let outcome = reader
+            .commit()
+            .await
+            .map(drop)
+            .map_err(|error| error.code());
+        match (plan.snapshot, outcome) {
+            (false, Ok(())) => self.error(
+                "CursorIsolationViolation",
+                format!("a transaction committed although {} was written after its cursor read it, plan {plan:?}", hex(&key)),
+            ),
+            (true, Err(NOT_COMMITTED)) => self.error(
+                "CursorIsolationViolation",
+                format!("a transaction conflicts on {}, that only a snapshot cursor read, plan {plan:?}", hex(&key)),
+            ),
+            (false, Err(NOT_COMMITTED)) => self.bump("read_conflicts_seen"),
+            (true, Ok(())) => self.bump("snapshot_reads_without_conflict"),
+            (_, Err(_)) => self.bump("read_conflicts_unknown"),
+        }
+    }
+
     /// A random continuation tree.
     fn gen_continuation(&self, depth: u32) -> Continuation {
         match self.rnd(if depth >= 3 { 3 } else { 5 }) {
@@ -1216,7 +1309,8 @@ impl CursorWorkload {
     ///
     /// Decoding never panics (a panic is a crash of the simulation), a token
     /// of another query or a corrupted one is an error with the bound codec,
-    /// and whatever decodes re-encodes to the same value. A cursor refuses a
+    /// and whatever decodes re-encodes to the same value. A continuation only
+    /// unnests to the children it has. A cursor refuses a
     /// position outside of its range and a continuation of the wrong shape,
     /// starts exhausted from `End` without reading, and a page that does not
     /// come from the scan is foreign.
@@ -1296,6 +1390,44 @@ impl CursorWorkload {
                 }
             } else {
                 problems.push(format!("the token of {continuation:?} is not a tuple"));
+            }
+            // The same tuple with its first integer, the version, written on
+            // two bytes instead of one (0x15 0x01 becomes 0x16 0x00 0x01): the
+            // tuple layer may read it, and it is not the token of anything.
+            if token.starts_with(&[0x15]) {
+                let padded = [&[0x16, 0x00], &token[1..]].concat();
+                match Continuation::from_bytes(&padded) {
+                    Err(_) => rejected += 1,
+                    Ok(decoded) => problems.push(format!(
+                        "the token {} decodes to {decoded:?}, whose token is {}",
+                        hex(&padded),
+                        hex(&token)
+                    )),
+                }
+            } else {
+                problems.push(format!(
+                    "the token {} does not start with a version",
+                    hex(&token)
+                ));
+            }
+            // What a cursor with children takes its continuation apart with:
+            // `Start` and `End` are those of every child, a nested one gives
+            // its children when it has as many, and anything else is the
+            // continuation of another cursor.
+            let unnested = |arity: usize| match &continuation {
+                Continuation::Start | Continuation::End => Some(vec![continuation.clone(); arity]),
+                Continuation::Nested(children) if children.len() == arity => Some(children.clone()),
+                _ => None,
+            };
+            let arity = self.rnd(4) as usize;
+            let pair = continuation.unnest_array::<2>().ok().map(Vec::from);
+            if continuation.unnest(arity).ok() != unnested(arity) || pair != unnested(2) {
+                problems.push(format!(
+                    "{continuation:?} unnests to {:?} for {arity} children, and to {pair:?} for 2",
+                    continuation.unnest(arity)
+                ));
+            } else if unnested(arity).is_none() {
+                self.bump("wrong_arity_rejected");
             }
             let token = bound.encode(&continuation);
             match Codec::Bound(query.wrapping_add(1)).decode(&token) {
@@ -1588,7 +1720,7 @@ impl CursorWorkload {
                             plan,
                             drained.items.len(),
                             drained.stop,
-                            &PageReads::plain_leaf(&trx),
+                            &PageReads::plain_leaf(&trx, &drained),
                         );
                         let page = cursor.into_page();
                         check_page(shared, WHAT, &page, &drained);
@@ -1749,7 +1881,7 @@ impl CursorWorkload {
                             plan,
                             drained.items.len(),
                             drained.stop,
-                            &PageReads::plain_leaf(&trx),
+                            &PageReads::plain_leaf(&trx, &drained),
                         );
                         // The end of the range of this page is not the end of
                         // the scan: it goes on after the last row.
@@ -2028,7 +2160,7 @@ impl CursorWorkload {
                         plan,
                         drained.items.len(),
                         drained.stop,
-                        &PageReads::plain_leaf(&trx),
+                        &PageReads::plain_leaf(&trx, &drained),
                     );
                     let page = cursor.into_page();
                     check_page(shared, WHAT, &page, &drained);
@@ -2325,7 +2457,10 @@ impl CursorWorkload {
         self.bump(op.profile().2);
         match op {
             Op::Mutate => self.op_mutate(db).await,
-            Op::PagedRead => self.op_paged_read(db).await,
+            Op::PagedRead => {
+                self.op_paged_read(db).await;
+                self.check_read_conflicts(db).await;
+            }
             Op::MultiTxnScan => self.op_multi_txn_scan(db).await,
             Op::MovingRange => self.op_moving_range(db).await,
             Op::JobStep => self.op_job_step(db).await,

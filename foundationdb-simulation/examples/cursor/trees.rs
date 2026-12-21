@@ -41,6 +41,11 @@
 //!   leaf over its key budget and holds at most `limit_rows` items;
 //! * the free initial pass: no leaf, key-value or chained, stops out-of-band
 //!   before its first item ([`Probe`]);
+//! * after it, a leaf reads nothing once the key-value or byte budget is
+//!   reached, and hands out nothing once the time budget is exceeded, even a
+//!   row it already fetched ([`Probe`]);
+//! * a page read through `ScanState::track` gives a `Page` that says what the
+//!   cursor did, and that its state accepts;
 //! * no work is wasted ([`Probe`]): a leaf that stops for anything but time
 //!   handed out every row it fetched, even when a sibling spent the budget;
 //! * exhaustion is permanent: a leaf that reported its range exhausted is not
@@ -499,6 +504,10 @@ struct Build<'t> {
     shared: &'t Shared,
     /// Whether the leaves keep their own row limit.
     limits: bool,
+    /// The simulator clock, and what it said when the budget of the page was
+    /// set: the time budget of `plan` counts from there.
+    clock: &'t Arc<dyn Clock>,
+    began: Duration,
 }
 
 /// What the leaves of one page did, by leaf number.
@@ -617,29 +626,81 @@ impl Cursor for Join<'_> {
 /// that the leaf wastes nothing, which the result of the scan cannot show.
 struct Probe<'t, C> {
     inner: C,
-    trx: &'t Transaction,
+    /// The page the leaf is built for: its transaction, plan and clock.
+    build: Build<'t>,
     /// Key-values fetched and handed out so far.
     fetched: u64,
     handed: u64,
     /// The number of the leaf, for the log; `None` for a chained leaf.
     id: Option<u32>,
-    log: &'t Mutex<ProbeLog>,
-    shared: &'t Shared,
     started: bool,
+}
+
+impl<'t, C> Probe<'t, C> {
+    fn new(build: Build<'t>, id: Option<u32>, inner: C) -> Self {
+        Self {
+            inner,
+            build,
+            fetched: 0,
+            handed: 0,
+            id,
+            started: false,
+        }
+    }
 }
 
 impl<C: Cursor<Item = Item> + Send> Cursor for Probe<'_, C> {
     type Item = Item;
 
     async fn next(&mut self) -> ItemResult {
-        let before = self.trx.attempt_usage().keys_values_fetched;
+        let Build {
+            trx,
+            plan,
+            shared,
+            clock,
+            began,
+            ..
+        } = self.build;
+        // What the budget says before the call, measured here: the usage of
+        // the transaction, and the simulator clock. Once the leaf had its free
+        // pass, the budget binds it.
+        let before = trx.attempt_usage();
+        let bound = self.handed > 0;
+        let spent = plan
+            .max_kv
+            .is_some_and(|max| before.keys_values_fetched >= max)
+            || plan.max_bytes.is_some_and(|max| before.bytes_read >= max);
+        let elapsed = clock.monotonic().saturating_sub(began);
+        let late = plan
+            .time
+            .is_some_and(|limit| elapsed.as_millis() > limit.as_millis());
         let result = self.inner.next().await?;
-        self.fetched += self.trx.attempt_usage().keys_values_fetched - before;
+        let fetched = trx.attempt_usage().keys_values_fetched - before.keys_values_fetched;
+        self.fetched += fetched;
+        if bound && spent && fetched > 0 {
+            shared.violation(format!(
+                "tree: a leaf that had its free pass fetched {fetched} rows although the budget was reached: {before:?}, plan {plan:?}"
+            ));
+        }
         match &result {
-            CursorResult::Next { .. } => self.handed += 1,
+            CursorResult::Next { .. } => {
+                // No range of the forest holds that many rows: an error of
+                // the run, a join would read this leaf forever.
+                if self.handed as usize >= MAX_PAGE_ITEMS {
+                    return Err(FdbBindingError::CustomError(
+                        format!("tree: a leaf handed out {MAX_PAGE_ITEMS} rows and goes on").into(),
+                    ));
+                }
+                if bound && late {
+                    shared.violation(format!(
+                        "tree: a leaf that had its free pass handed out a row {elapsed:?} after the budget was set, plan {plan:?}"
+                    ));
+                }
+                self.handed += 1;
+            }
             CursorResult::Stop { reason, .. } => {
                 if *reason != NoNextReason::TimeLimitReached && self.fetched != self.handed {
-                    self.shared.violation(format!(
+                    shared.violation(format!(
                         "tree: a leaf stopped by {reason:?} handed out {} of the {} rows it fetched",
                         self.handed, self.fetched
                     ));
@@ -650,7 +711,7 @@ impl<C: Cursor<Item = Item> + Send> Cursor for Probe<'_, C> {
             && let CursorResult::Stop { reason, .. } = &result
             && reason.is_out_of_band()
         {
-            self.shared.violation(format!(
+            shared.violation(format!(
                 "tree: a leaf stopped by {reason:?} before its first item: no free initial pass"
             ));
         }
@@ -659,7 +720,8 @@ impl<C: Cursor<Item = Item> + Send> Cursor for Probe<'_, C> {
             return Ok(result);
         };
         let mut log = self
-            .log
+            .build
+            .probes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &result {
@@ -713,16 +775,7 @@ impl<'t> Build<'t> {
                     })
                     .build(trx)?;
                 let cursor = cursor.map(move |kv: FdbValue| item_of(&kv.key()[len..]));
-                dyn_cursor(Probe {
-                    inner: cursor,
-                    trx,
-                    fetched: 0,
-                    handed: 0,
-                    id: Some(*id),
-                    log: this.probes,
-                    shared: this.shared,
-                    started: false,
-                })
+                dyn_cursor(Probe::new(this, Some(*id), cursor))
             }
             Tree::Heads { table, lo, hi } => {
                 let prefix = &prefixes[*table];
@@ -737,15 +790,10 @@ impl<'t> Build<'t> {
                 // Like a leaf: the first step is free, the others stop once
                 // the budget is spent.
                 this.leaves.fetch_add(1, Ordering::Relaxed);
-                dyn_cursor(Probe {
-                    trx,
-                    fetched: 0,
-                    handed: 0,
-                    id: None,
-                    log: this.probes,
-                    shared: this.shared,
-                    started: false,
-                    inner: Chained::new(
+                dyn_cursor(Probe::new(
+                    this,
+                    None,
+                    Chained::new(
                         trx,
                         continuation,
                         |position| Ok(item_of(position)),
@@ -769,7 +817,7 @@ impl<'t> Build<'t> {
                             }
                         },
                     )?,
-                })
+                ))
             }
             Tree::Filter {
                 inner,
@@ -983,6 +1031,7 @@ impl CursorWorkload {
         if on(6, 40) {
             plan.wrap_limit = 1 + self.rnd(4) as usize;
         }
+        plan.track = self.chance(50);
         // A short transaction: see the commons for why a page always has one.
         if plan.time.is_none() {
             plan.time = Some(Duration::from_millis(250));
@@ -1137,17 +1186,33 @@ impl CursorWorkload {
                         probes: &probes,
                         shared,
                         limits: true,
+                        clock,
+                        began: clock.monotonic(),
                     };
-                    let mut cursor = limit_or_all(build.tree(tree, &token)?, plan.wrap_limit);
-                    let drained = drain(
-                        &mut cursor,
-                        &token,
-                        plan.cap.min(MAX_PAGE_ITEMS),
-                        shared,
-                        "tree",
-                    )
-                    .await?;
-                    drop(cursor);
+                    let cursor = limit_or_all(build.tree(tree, &token)?, plan.wrap_limit);
+                    let cap = plan.cap.min(MAX_PAGE_ITEMS);
+                    let drained = if plan.track {
+                        // As a scan of any cursor runs: the state tracks the
+                        // cursor, and moves with the page it gives.
+                        let mut scan = ScanState::from_start().with_continuation(token.clone());
+                        let mut cursor = scan.track(cursor);
+                        let drained = drain(&mut cursor, &token, cap, shared, "tree").await?;
+                        let page = cursor.into_page();
+                        check_page(shared, "tree", &page, &drained);
+                        if scan.advance(page.clone()).is_err()
+                            || scan.continuation() != &drained.continuation
+                        {
+                            shared.violation(format!(
+                                "tree: {page:?} left its scan at {:?}, the cursor stopped at {:?}",
+                                scan.continuation(),
+                                drained.continuation
+                            ));
+                        }
+                        drained
+                    } else {
+                        let mut cursor = cursor;
+                        drain(&mut cursor, &token, cap, shared, "tree").await?
+                    };
                     // A leaf with its own row limit can reach it on any page.
                     let checked = PagePlan {
                         row_limit: plan.row_limit.max(usize::from(leaf_limits)),
@@ -1210,7 +1275,7 @@ impl CursorWorkload {
         let prefixes = self.tree_prefixes();
         let plan = PagePlan::unlimited();
         let result = {
-            let (shared, prefixes, plan) = (&self.shared, &prefixes, &plan);
+            let (shared, clock, prefixes, plan) = (&self.shared, &self.clock, &prefixes, &plan);
             shared
                 .run(db, |trx, _| async move {
                     let leaves = AtomicU64::new(0);
@@ -1224,6 +1289,8 @@ impl CursorWorkload {
                         shared,
                         // One pass: nothing stops it.
                         limits: false,
+                        clock,
+                        began: clock.monotonic(),
                     };
                     let mut rests = Vec::new();
                     for start in starts {

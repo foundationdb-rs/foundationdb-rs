@@ -310,6 +310,11 @@ pub struct PagePlan {
     pub cap: usize,
     /// `limit_rows` put on top of a cursor pipeline, 0 for none.
     pub wrap_limit: usize,
+    /// The page of a cursor tree is read through `ScanState::track`, and its
+    /// `Page` applied to the state. Not every page: a tracked cursor replays
+    /// its first stop, which would hide a cursor below it whose stop is not
+    /// sticky.
+    pub track: bool,
 }
 
 impl PagePlan {
@@ -325,6 +330,7 @@ impl PagePlan {
             snapshot: false,
             cap: usize::MAX,
             wrap_limit: 0,
+            track: false,
         }
     }
 
@@ -456,13 +462,19 @@ pub struct Drained<T> {
     pub continuation: Continuation,
 }
 
+/// More items than any range of this workload holds: a cursor that never
+/// ends.
+pub const ENDLESS: usize = 100_000;
+
 /// Reads `cursor` until it stops or `cap` items were read, checking the
 /// protocol of [`Cursor::next`] on the way:
 ///
 /// * an item never carries `Continuation::End`;
 /// * a stop carries `Continuation::End` if and only if its reason is
 ///   `SourceExhausted`;
-/// * a stop is sticky: the next call returns the same stop.
+/// * a stop is sticky: the next call returns the same stop;
+/// * a cursor ends: one that hands out [`ENDLESS`] items is an error of the
+///   run, which fails the operation instead of filling the memory.
 pub async fn drain<C: Cursor>(
     cursor: &mut C,
     start: &Continuation,
@@ -504,6 +516,11 @@ pub async fn drain_with<C: Cursor>(
                 last = continuation.clone();
                 on_item(&value);
                 items.push((value, continuation));
+                if items.len() >= ENDLESS {
+                    return Err(FdbBindingError::CustomError(
+                        format!("{what}: a cursor handed out {ENDLESS} items and goes on").into(),
+                    ));
+                }
             }
             CursorResult::Stop {
                 reason,
@@ -634,15 +651,23 @@ pub struct PageReads {
     pub leaves: Option<u64>,
     /// Whether one plain leaf cursor did all the reads of the page.
     pub plain_leaf: bool,
+    /// The bytes (keys and values) of the rows a plain leaf handed out.
+    pub handed_bytes: Option<u64>,
 }
 
 impl PageReads {
-    /// The reads of a page that one plain leaf cursor did.
-    pub fn plain_leaf(trx: &Transaction) -> Self {
+    /// The reads of a page that one plain leaf cursor did, and gave `drained`.
+    pub fn plain_leaf(trx: &Transaction, drained: &Drained<FdbValue>) -> Self {
+        let handed = drained
+            .items
+            .iter()
+            .map(|(kv, _)| (kv.key().len() + kv.value().len()) as u64)
+            .sum();
         Self {
             usage: trx.attempt_usage(),
             leaves: Some(1),
             plain_leaf: true,
+            handed_bytes: Some(handed),
         }
     }
 
@@ -652,6 +677,7 @@ impl PageReads {
             usage: trx.attempt_usage(),
             leaves,
             plain_leaf: false,
+            handed_bytes: None,
         }
     }
 }
@@ -669,7 +695,11 @@ impl PageReads {
 /// * the budget is kept: every leaf may read one row over it (the free
 ///   initial pass), nothing more;
 /// * a plain leaf hands out every row it fetched before it stops on the
-///   key-value budget: rows fetched and dropped are read twice.
+///   key-value budget: rows fetched and dropped are read twice;
+/// * the usage a budget is compared with is what was read: it counts at least
+///   the rows a plain leaf handed out, keys and values, and exactly them when
+///   the leaf fetched nothing more. A budget over a usage that counts less
+///   than what was read limits nothing.
 pub fn check_budget(
     shared: &Shared,
     what: &str,
@@ -699,7 +729,10 @@ pub fn check_budget(
                         .max_written
                         .is_some_and(|max| usage.bytes_written > max)
             }
-            NoNextReason::TimeLimitReached => plan.time.is_some(),
+            // The usage is read after the stop, with the clock of the budget.
+            NoNextReason::TimeLimitReached => plan
+                .time
+                .is_some_and(|limit| usage.elapsed.as_millis() > limit.as_millis()),
             NoNextReason::SourceExhausted => true,
             // A reason this workload does not know is reported as a violation.
             _ => false,
@@ -727,10 +760,22 @@ pub fn check_budget(
             usage.keys_values_fetched
         ));
     }
+    if let Some(handed) = reads.handed_bytes {
+        let fetched_more = usage.keys_values_fetched > count as u64;
+        if usage.keys_values_fetched < count as u64
+            || usage.bytes_read < handed
+            || (!fetched_more && usage.bytes_read != handed)
+        {
+            shared.violation(format!(
+                "{what}: {count} rows of {handed} bytes handed out, the transaction counted {} key-values and {} bytes read",
+                usage.keys_values_fetched, usage.bytes_read
+            ));
+        }
+    }
 }
 
 /// A [`Page`] must describe what its cursor did.
-pub fn check_page(shared: &Shared, what: &str, page: &Page, drained: &Drained<FdbValue>) {
+pub fn check_page<T>(shared: &Shared, what: &str, page: &Page, drained: &Drained<T>) {
     if page.items() != drained.items.len()
         || page.reason() != drained.stop
         || page.continuation() != &drained.continuation
