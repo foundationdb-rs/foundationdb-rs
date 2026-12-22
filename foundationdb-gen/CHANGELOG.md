@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-gen-v0.12.0...foundationdb-gen-v0.13.0) - 2026-12-22
+
+### <!-- 0 -->⚠️ BREAKING CHANGES
+
+- Feat!: build once against the newest header and drop the fdb-X_Y features
+- Refactor!: remove Database::new_compat and the last version leftovers
+
+### <!-- 1 -->🚀 Features
+
+- Feat: derive comparison traits on public value types, readable FdbBindingError Display
+
+### <!-- 2 -->🐛 Bug Fixes
+
+- Fix(gen): redact sensitive options in generated Debug output
+
+
+
 ## [0.12.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-gen-v0.11.0...foundationdb-gen-v0.12.0) - 2026-12-08
 
 ### <!-- 0 -->⚠️ BREAKING CHANGES
