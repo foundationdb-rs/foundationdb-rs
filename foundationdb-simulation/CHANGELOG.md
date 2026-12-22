@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-simulation-v0.4.0...foundationdb-simulation-v0.5.0) - 2026-12-22
+
+### <!-- 0 -->⚠️ BREAKING CHANGES
+
+- Feat!: build once against the newest header and drop the fdb-X_Y features
+- Feat(cursor)!: simple resumable cursors with continuations, stop reasons and ScanState, ported from the Record Layer (#615)
+
+### <!-- 1 -->🚀 Features
+
+- Feat: load on libfdb_c 6.1 and newer with a single build
+
+### <!-- 2 -->🐛 Bug Fixes
+
+- Fix: apply the review findings on the single build
+
+### <!-- 4 -->🚜 Refactor
+
+- Refactor(sims): regroup the verification workloads into foundationdb-sims
+
+### <!-- 6 -->🧪 Testing
+
+- Test(simulation): make CursorWorkload find budget, resume and join bugs (#618)
+
+
+
 ## [0.4.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-simulation-v0.3.0...foundationdb-simulation-v0.4.0) - 2026-12-08
 
 ### <!-- 0 -->⚠️ BREAKING CHANGES

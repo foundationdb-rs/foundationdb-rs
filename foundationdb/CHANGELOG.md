@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-v0.12.0...foundationdb-v0.13.0) - 2026-12-22
+
+### <!-- 0 -->⚠️ BREAKING CHANGES
+
+- Feat!: build once against the newest header and drop the fdb-X_Y features
+- Refactor!: remove Database::new_compat and the last version leftovers
+- Feat(cursor)!: simple resumable cursors with continuations, stop reasons and ScanState, ported from the Record Layer (#615)
+
+### <!-- 1 -->🚀 Features
+
+- Feat(database): deprecate transact in favor of Database::run
+- Feat: load on libfdb_c 6.1 and newer with a single build
+- Feat: align traits across FDB future result types
+- Feat: wrap the remaining small C API calls and Database::from_connection_string
+- Feat: derive comparison traits on public value types, readable FdbBindingError Display
+
+### <!-- 2 -->🐛 Bug Fixes
+
+- Fix: keep the retry loop working on a commit conflict below API version 630
+- Fix: apply the review findings on the single build
+- Fix: skip the conflicting keys read below API version 630 in MetricsHooks
+- Fix(gen): redact sensitive options in generated Debug output
+- Fix: make FdbKeysIter and FdbRowKey Send
+- Fix(runner): call on_complete when the run future is dropped (#609)
+
+### <!-- 5 -->📚 Documentation
+
+- Document the libfdb_c requirement of late methods and the default API version
+- State the FoundationDB version needed by the conflict-range special keys
+- Link the API version and libfdb_c guide from the READMEs
+- Link the API version guide from the builder and version functions
+- Docs(examples): add the multimap design recipe as an example (#613)
+
+### <!-- 6 -->🧪 Testing
+
+- Test: check split points iterator on a single result
+
+
+
 ## [0.12.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-v0.11.0...foundationdb-v0.12.0) - 2026-12-08
 
 ### <!-- 0 -->⚠️ BREAKING CHANGES
