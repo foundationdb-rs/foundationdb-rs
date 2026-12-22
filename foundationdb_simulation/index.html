@@ -98,7 +98,7 @@ allows selecting the implementation based on the workload name provided in the t
 <blockquote>
 <p><strong>Warning:</strong> Do not use more than one “register macro” per project.</p>
 </blockquote>
-<p>See the <code>atomic</code> and <code>noop</code> implementations in the <code>examples/</code> directory for complete working examples. The <code>cursor</code> example is a larger one: a workload that checks the resumable cursors of <code>foundationdb::cursor</code> against a reference model, with an operation alphabet, swarm testing and invariants checked during <code>start</code> and in <code>check</code>.</p>
+<p>See the <code>atomic</code> and <code>noop</code> implementations in the <code>examples/</code> directory for complete working examples. The unpublished <a href="https://github.com/foundationdb-rs/foundationdb-rs/tree/main/foundationdb-sims"><code>foundationdb-sims</code></a> crate holds larger ones, the workloads that verify the <code>foundationdb</code> crate: for example <code>CursorWorkload</code> checks the resumable cursors of <code>foundationdb::cursor</code> against a reference model, with an operation alphabet, swarm testing and invariants checked during <code>start</code> and in <code>check</code>.</p>
 <h3 id="the-workloadcontext"><a class="doc-anchor" href="#the-workloadcontext">§</a>The WorkloadContext</h3>
 <p>The <code>WorkloadContext</code> passed at instantiation is the primary way to interact with the simulator.
 It provides several useful methods:</p>
