@@ -7,9 +7,12 @@
 
 //! Random cursor trees, checked against a reference evaluator.
 //!
-//! A tree is a leaf (a key-value range, or a chained skip scan) under a
-//! random stack of adapters: filters, map-whiles and row limits, up to
-//! [`MAX_DEPTH`] of them, with leaves and pages stopped by tiny budgets.
+//! A tree is a leaf (a key-value range, or a chained skip scan) or a join of
+//! two trees, under a random stack of adapters: filters, map-whiles and row
+//! limits, up to [`MAX_DEPTH`] of them, with leaves and pages stopped by tiny
+//! budgets. The join is not a cursor of the library: it is written here with
+//! its public tools, as a user would (see [`Join`]). It brings what no
+//! adapter has: nested continuations, and leaves sharing one budget.
 //!
 //! The oracle is never the documentation of the cursors: a tree is evaluated
 //! in memory, in one pass, over rows read with the plain range read of the
@@ -38,6 +41,13 @@
 //!   leaf over its key budget and holds at most `limit_rows` items;
 //! * the free initial pass: no leaf, key-value or chained, stops out-of-band
 //!   before its first item ([`Probe`]);
+//! * after it, a leaf reads nothing once the key-value or byte budget is
+//!   reached, and hands out nothing once the time budget is exceeded, even a
+//!   row it already fetched ([`Probe`]);
+//! * a page read through `ScanState::track` gives a `Page` that says what the
+//!   cursor did, and that its state accepts;
+//! * no work is wasted ([`Probe`]): a leaf that stops for anything but time
+//!   handed out every row it fetched, even when a sibling spent the budget;
 //! * exhaustion is permanent: a leaf that reported its range exhausted is not
 //!   read again by the scan; the nemesis writes rows right there;
 //! * a cursor never refuses the token another cursor of the same tree gave.
@@ -49,7 +59,7 @@
 //! limits its pages may use (swarm testing): limits hide one another.
 
 use super::*;
-use foundationdb::cursor::{Cursor, CursorResult};
+use foundationdb::cursor::{Cursor, CursorResult, StickyStop};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use support::Drained;
@@ -146,20 +156,29 @@ enum Tree {
     /// continuation, so it changes where pages stop, never what a scan
     /// returns.
     LimitRows { inner: Box<Tree>, limit: usize },
+    /// The rows both sides have, by key suffix. Both sides come in the
+    /// direction `dir`.
+    Join {
+        left: Box<Tree>,
+        right: Box<Tree>,
+        dir: Dir,
+    },
 }
 
 impl Tree {
-    fn inner(&self) -> Option<&Tree> {
+    fn children(&self) -> Vec<&Tree> {
         match self {
-            Tree::Leaf { .. } | Tree::Heads { .. } => None,
+            Tree::Leaf { .. } | Tree::Heads { .. } => Vec::new(),
             Tree::Filter { inner, .. }
             | Tree::MapWhile { inner, .. }
-            | Tree::LimitRows { inner, .. } => Some(inner),
+            | Tree::LimitRows { inner, .. } => vec![inner],
+            Tree::Join { left, right, .. } => vec![left, right],
         }
     }
 
     fn depth(&self) -> u32 {
-        self.inner().map_or(0, |inner| 1 + inner.depth())
+        let below = self.children().into_iter().map(Tree::depth).max();
+        below.map_or(0, |depth| 1 + depth)
     }
 
     /// The coverage counter of the node kind.
@@ -171,13 +190,14 @@ impl Tree {
             Tree::Filter { .. } => "tree_node_filter",
             Tree::MapWhile { .. } => "tree_node_map_while",
             Tree::LimitRows { .. } => "tree_node_limit_rows",
+            Tree::Join { .. } => "tree_node_join",
         }
     }
 
     fn visit(&self, f: &mut impl FnMut(&Tree)) {
         f(self);
-        if let Some(inner) = self.inner() {
-            inner.visit(f);
+        for child in self.children() {
+            child.visit(f);
         }
     }
 
@@ -192,6 +212,8 @@ impl Tree {
             Tree::Filter { inner, .. }
             | Tree::MapWhile { inner, .. }
             | Tree::LimitRows { inner, .. } => inner.order(),
+            // The rows of the left side, some left out.
+            Tree::Join { left, .. } => left.order(),
         }
     }
 
@@ -225,6 +247,10 @@ impl Tree {
             Tree::Filter { inner, .. }
             | Tree::MapWhile { inner, .. }
             | Tree::LimitRows { inner, .. } => inner.number(next, limits),
+            Tree::Join { left, right, .. } => {
+                left.number(next, limits);
+                right.number(next, limits);
+            }
         }
     }
 }
@@ -433,7 +459,28 @@ fn eval(tree: &Tree, forest: &Forest) -> Vec<Item> {
             .take_while(|item| item.slot != *stop)
             .collect(),
         Tree::LimitRows { inner, .. } => eval(inner, forest),
+        Tree::Join { left, right, .. } => {
+            let right: BTreeSet<Vec<u8>> = eval(right, forest)
+                .into_iter()
+                .map(|item| item.sort)
+                .collect();
+            let mut items = eval(left, forest);
+            items.retain(|item| right.contains(&item.sort));
+            items
+        }
     }
+}
+
+/// How many rows the leaves of `tree` read in one pass: a join that matches
+/// nothing still pages through all of them.
+fn rows_read(tree: &Tree, forest: &Forest) -> usize {
+    let mut rows = 0;
+    tree.visit(&mut |node| {
+        if node.children().is_empty() {
+            rows += eval(node, forest).len();
+        }
+    });
+    rows
 }
 
 type ItemResult = Result<CursorResult<Item>, FdbBindingError>;
@@ -457,6 +504,10 @@ struct Build<'t> {
     shared: &'t Shared,
     /// Whether the leaves keep their own row limit.
     limits: bool,
+    /// The simulator clock, and what it said when the budget of the page was
+    /// set: the time budget of `plan` counts from there.
+    clock: &'t Arc<dyn Clock>,
+    began: Duration,
 }
 
 /// What the leaves of one page did, by leaf number.
@@ -466,28 +517,201 @@ struct ProbeLog {
     exhausted: BTreeSet<u32>,
 }
 
+/// A join of two cursors that come in the same order, written as a user of
+/// the library writes one: only public tools, no access to what the sides are.
+struct Join<'t> {
+    left: Side<'t>,
+    right: Side<'t>,
+    dir: Dir,
+    stopped: StickyStop,
+}
+
+/// One side of a [`Join`].
+struct Side<'t> {
+    cursor: Dyn<'t>,
+    /// What the cursor gave last, until the join consumes it.
+    head: Option<CursorResult<Item>>,
+    /// Where the side resumes: after the last item consumed, or where the
+    /// cursor stopped. Never after an item that is only in `head`.
+    consumed: Continuation,
+}
+
+impl Side<'_> {
+    async fn fill(&mut self) -> Result<(), FdbBindingError> {
+        if self.head.is_none() {
+            let head = self.cursor.next().await?;
+            if let CursorResult::Stop {
+                reason,
+                continuation,
+            } = &head
+                && !reason.is_source_exhausted()
+            {
+                self.consumed = continuation.clone();
+            }
+            self.head = Some(head);
+        }
+        Ok(())
+    }
+
+    fn consume(&mut self) {
+        if let Some(CursorResult::Next { continuation, .. }) = self.head.take() {
+            self.consumed = continuation;
+        }
+    }
+}
+
+impl Cursor for Join<'_> {
+    type Item = Item;
+
+    async fn next(&mut self) -> ItemResult {
+        if let Some(stop) = self.stopped.replay() {
+            return Ok(stop);
+        }
+        loop {
+            self.left.fill().await?;
+            self.right.fill().await?;
+            let order = match (&self.left.head, &self.right.head) {
+                (
+                    Some(CursorResult::Next { value: left, .. }),
+                    Some(CursorResult::Next { value: right, .. }),
+                ) => match self.dir {
+                    Dir::Asc => left.sort.cmp(&right.sort),
+                    Dir::Desc => right.sort.cmp(&left.sort),
+                },
+                (left, right) => {
+                    let reasons = [left, right].map(|head| {
+                        head.as_ref()
+                            .and_then(|head: &CursorResult<Item>| head.reason())
+                    });
+                    let reason = match reasons {
+                        // Nothing matches anymore once one side is exhausted.
+                        [Some(NoNextReason::SourceExhausted), _]
+                        | [_, Some(NoNextReason::SourceExhausted)] => NoNextReason::SourceExhausted,
+                        [Some(left), Some(right)] => left.weakest(right),
+                        [Some(reason), None] | [None, Some(reason)] => reason,
+                        [None, None] => unreachable!("one side has no item"),
+                    };
+                    let at = Continuation::nest(&[&self.left.consumed, &self.right.consumed]);
+                    return Ok(self.stopped.stop(reason, at));
+                }
+            };
+            match order {
+                std::cmp::Ordering::Less => self.left.consume(),
+                std::cmp::Ordering::Greater => self.right.consume(),
+                std::cmp::Ordering::Equal => {
+                    let Some(CursorResult::Next { value, .. }) = self.left.head.clone() else {
+                        unreachable!("both sides have an item")
+                    };
+                    self.left.consume();
+                    self.right.consume();
+                    return Ok(CursorResult::Next {
+                        value,
+                        continuation: Continuation::nest(&[
+                            &self.left.consumed,
+                            &self.right.consumed,
+                        ]),
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// Watches what a leaf hands to its parent, wherever it is in the tree: the
 /// free initial pass is a promise of every leaf, key-value or chained, and
 /// what makes every page of any pipeline progress.
+///
+/// The leaves of a page are read one at a time, so what the transaction
+/// counted during a call is what this leaf fetched: the probe also checks
+/// that the leaf wastes nothing, which the result of the scan cannot show.
 struct Probe<'t, C> {
     inner: C,
+    /// The page the leaf is built for: its transaction, plan and clock.
+    build: Build<'t>,
+    /// Key-values fetched and handed out so far.
+    fetched: u64,
+    handed: u64,
     /// The number of the leaf, for the log; `None` for a chained leaf.
     id: Option<u32>,
-    log: &'t Mutex<ProbeLog>,
-    shared: &'t Shared,
     started: bool,
+}
+
+impl<'t, C> Probe<'t, C> {
+    fn new(build: Build<'t>, id: Option<u32>, inner: C) -> Self {
+        Self {
+            inner,
+            build,
+            fetched: 0,
+            handed: 0,
+            id,
+            started: false,
+        }
+    }
 }
 
 impl<C: Cursor<Item = Item> + Send> Cursor for Probe<'_, C> {
     type Item = Item;
 
     async fn next(&mut self) -> ItemResult {
+        let Build {
+            trx,
+            plan,
+            shared,
+            clock,
+            began,
+            ..
+        } = self.build;
+        // What the budget says before the call, measured here: the usage of
+        // the transaction, and the simulator clock. Once the leaf had its free
+        // pass, the budget binds it.
+        let before = trx.attempt_usage();
+        let bound = self.handed > 0;
+        let spent = plan
+            .max_kv
+            .is_some_and(|max| before.keys_values_fetched >= max)
+            || plan.max_bytes.is_some_and(|max| before.bytes_read >= max);
+        let elapsed = clock.monotonic().saturating_sub(began);
+        let late = plan
+            .time
+            .is_some_and(|limit| elapsed.as_millis() > limit.as_millis());
         let result = self.inner.next().await?;
+        let fetched = trx.attempt_usage().keys_values_fetched - before.keys_values_fetched;
+        self.fetched += fetched;
+        if bound && spent && fetched > 0 {
+            shared.violation(format!(
+                "tree: a leaf that had its free pass fetched {fetched} rows although the budget was reached: {before:?}, plan {plan:?}"
+            ));
+        }
+        match &result {
+            CursorResult::Next { .. } => {
+                // No range of the forest holds that many rows: an error of
+                // the run, a join would read this leaf forever.
+                if self.handed as usize >= MAX_PAGE_ITEMS {
+                    return Err(FdbBindingError::CustomError(
+                        format!("tree: a leaf handed out {MAX_PAGE_ITEMS} rows and goes on").into(),
+                    ));
+                }
+                if bound && late {
+                    shared.violation(format!(
+                        "tree: a leaf that had its free pass handed out a row {elapsed:?} after the budget was set, plan {plan:?}"
+                    ));
+                }
+                self.handed += 1;
+            }
+            CursorResult::Stop { reason, .. } => {
+                if *reason != NoNextReason::TimeLimitReached && self.fetched != self.handed {
+                    shared.violation(format!(
+                        "tree: a leaf stopped by {reason:?} handed out {} of the {} rows it fetched",
+                        self.handed, self.fetched
+                    ));
+                }
+            }
+        }
         if !self.started
             && let CursorResult::Stop { reason, .. } = &result
             && reason.is_out_of_band()
         {
-            self.shared.violation(format!(
+            shared.violation(format!(
                 "tree: a leaf stopped by {reason:?} before its first item: no free initial pass"
             ));
         }
@@ -496,7 +720,8 @@ impl<C: Cursor<Item = Item> + Send> Cursor for Probe<'_, C> {
             return Ok(result);
         };
         let mut log = self
-            .log
+            .build
+            .probes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &result {
@@ -550,13 +775,7 @@ impl<'t> Build<'t> {
                     })
                     .build(trx)?;
                 let cursor = cursor.map(move |kv: FdbValue| item_of(&kv.key()[len..]));
-                dyn_cursor(Probe {
-                    inner: cursor,
-                    id: Some(*id),
-                    log: this.probes,
-                    shared: this.shared,
-                    started: false,
-                })
+                dyn_cursor(Probe::new(this, Some(*id), cursor))
             }
             Tree::Heads { table, lo, hi } => {
                 let prefix = &prefixes[*table];
@@ -571,12 +790,10 @@ impl<'t> Build<'t> {
                 // Like a leaf: the first step is free, the others stop once
                 // the budget is spent.
                 this.leaves.fetch_add(1, Ordering::Relaxed);
-                dyn_cursor(Probe {
-                    id: None,
-                    log: this.probes,
-                    shared: this.shared,
-                    started: false,
-                    inner: Chained::new(
+                dyn_cursor(Probe::new(
+                    this,
+                    None,
+                    Chained::new(
                         trx,
                         continuation,
                         |position| Ok(item_of(position)),
@@ -600,7 +817,7 @@ impl<'t> Build<'t> {
                             }
                         },
                     )?,
-                })
+                ))
             }
             Tree::Filter {
                 inner,
@@ -625,6 +842,22 @@ impl<'t> Build<'t> {
             Tree::LimitRows { inner, limit } => {
                 let limit = if this.limits { *limit } else { 0 };
                 limit_or_all(this.tree(inner, continuation)?, limit)
+            }
+            Tree::Join { left, right, dir } => {
+                let [l, r] = continuation.unnest_array::<2>()?;
+                let side = |tree: &'t Tree, at: Continuation| {
+                    Ok::<_, FdbBindingError>(Side {
+                        cursor: this.tree(tree, &at)?,
+                        head: None,
+                        consumed: at,
+                    })
+                };
+                dyn_cursor(Join {
+                    left: side(left, l)?,
+                    right: side(right, r)?,
+                    dir: *dir,
+                    stopped: StickyStop::exhausted_if(continuation.is_end()),
+                })
             }
         })
     }
@@ -711,9 +944,18 @@ impl CursorWorkload {
         }
     }
 
-    /// A random tree: a leaf under up to `depth` adapters.
-    fn gen_tree(&self, depth: u32, moving: bool) -> Tree {
-        let mut tree = if !moving && self.chance(20) {
+    /// A random tree whose items come in the direction `dir`: a leaf, or a
+    /// join of two trees, under adapters, `depth` nodes high at most.
+    fn gen_tree(&self, depth: u32, dir: Dir, moving: bool) -> Tree {
+        let adapters = self.rnd(depth + 1);
+        let mut tree = if depth > adapters && self.chance(45) {
+            let below = depth - adapters - 1;
+            Tree::Join {
+                left: Box::new(self.gen_tree(below, dir, moving)),
+                right: Box::new(self.gen_tree(below, dir, moving)),
+                dir,
+            }
+        } else if !moving && dir == Dir::Asc && self.chance(35) {
             let lo = i64::from(self.rnd(TREE_SLOTS as u32));
             Tree::Heads {
                 table: self.rnd(TREE_TABLES as u32) as usize,
@@ -721,9 +963,9 @@ impl CursorWorkload {
                 hi: lo + 1 + i64::from(self.rnd((TREE_SLOTS - lo) as u32)),
             }
         } else {
-            self.gen_leaf(self.gen_tree_dir(), moving)
+            self.gen_leaf(dir, moving)
         };
-        for _ in 0..self.rnd(depth + 1) {
+        for _ in 0..adapters {
             let inner = Box::new(tree);
             tree = match self.rnd(4) {
                 1 if !moving => Tree::MapWhile {
@@ -789,6 +1031,7 @@ impl CursorWorkload {
         if on(6, 40) {
             plan.wrap_limit = 1 + self.rnd(4) as usize;
         }
+        plan.track = self.chance(50);
         // A short transaction: see the commons for why a page always has one.
         if plan.time.is_none() {
             plan.time = Some(Duration::from_millis(250));
@@ -943,17 +1186,33 @@ impl CursorWorkload {
                         probes: &probes,
                         shared,
                         limits: true,
+                        clock,
+                        began: clock.monotonic(),
                     };
-                    let mut cursor = limit_or_all(build.tree(tree, &token)?, plan.wrap_limit);
-                    let drained = drain(
-                        &mut cursor,
-                        &token,
-                        plan.cap.min(MAX_PAGE_ITEMS),
-                        shared,
-                        "tree",
-                    )
-                    .await?;
-                    drop(cursor);
+                    let cursor = limit_or_all(build.tree(tree, &token)?, plan.wrap_limit);
+                    let cap = plan.cap.min(MAX_PAGE_ITEMS);
+                    let drained = if plan.track {
+                        // As a scan of any cursor runs: the state tracks the
+                        // cursor, and moves with the page it gives.
+                        let mut scan = ScanState::from_start().with_continuation(token.clone());
+                        let mut cursor = scan.track(cursor);
+                        let drained = drain(&mut cursor, &token, cap, shared, "tree").await?;
+                        let page = cursor.into_page();
+                        check_page(shared, "tree", &page, &drained);
+                        if scan.advance(page.clone()).is_err()
+                            || scan.continuation() != &drained.continuation
+                        {
+                            shared.violation(format!(
+                                "tree: {page:?} left its scan at {:?}, the cursor stopped at {:?}",
+                                scan.continuation(),
+                                drained.continuation
+                            ));
+                        }
+                        drained
+                    } else {
+                        let mut cursor = cursor;
+                        drain(&mut cursor, &token, cap, shared, "tree").await?
+                    };
                     // A leaf with its own row limit can reach it on any page.
                     let checked = PagePlan {
                         row_limit: plan.row_limit.max(usize::from(leaf_limits)),
@@ -1016,7 +1275,7 @@ impl CursorWorkload {
         let prefixes = self.tree_prefixes();
         let plan = PagePlan::unlimited();
         let result = {
-            let (shared, prefixes, plan) = (&self.shared, &prefixes, &plan);
+            let (shared, clock, prefixes, plan) = (&self.shared, &self.clock, &prefixes, &plan);
             shared
                 .run(db, |trx, _| async move {
                     let leaves = AtomicU64::new(0);
@@ -1030,6 +1289,8 @@ impl CursorWorkload {
                         shared,
                         // One pass: nothing stops it.
                         limits: false,
+                        clock,
+                        began: clock.monotonic(),
                     };
                     let mut rests = Vec::new();
                     for start in starts {
@@ -1074,7 +1335,7 @@ impl CursorWorkload {
             full.clone()
         };
         let (tree, expected) = loop {
-            let mut tree = self.gen_tree(MAX_DEPTH, moving);
+            let mut tree = self.gen_tree(MAX_DEPTH, self.gen_tree_dir(), moving);
             tree.number(&mut 0, !moving);
             let expected = eval(&tree, &forest);
             // With the rows that come and go too, for the moving mode.
@@ -1095,7 +1356,8 @@ impl CursorWorkload {
                 Tree::Leaf { limit: 1.., .. } | Tree::LimitRows { .. }
             ));
         });
-        let max_pages = 8 * (expected.len() + 40) + 150 * limited;
+        // A join pages through the rows of both sides to find its items.
+        let max_pages = 8 * (expected.len() + rows_read(&tree, &full) + 40) + 150 * limited;
 
         let mut token = Continuation::Start;
         let mut got: Vec<(Item, Continuation)> = Vec::new();

@@ -246,7 +246,7 @@ impl CursorWorkload {
                                     plan,
                                     drained.items.len(),
                                     drained.stop,
-                                    &PageReads::plain_leaf(trx),
+                                    &PageReads::plain_leaf(trx, &drained),
                                 );
                                 let page = cursor.into_page();
                                 (drained, page)
