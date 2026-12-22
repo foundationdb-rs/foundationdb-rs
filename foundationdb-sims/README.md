@@ -1,10 +1,37 @@
-# FoundationDB recipes simulation
+# foundationdb-sims
 
-This crate runs deterministic FoundationDB simulator workloads for recipes.
-Its leader-election workload exercises the poll-based `LeaderElection` recipe
-composed with `RankedRegister` fencing.
+The deterministic FoundationDB simulator workloads that verify the
+`foundationdb` crates. This crate is not published.
+
+All the workloads live in one shared object, `libfoundationdb_sims.so`: a
+library can only export one workload factory, so the factory picks the
+workload named by the `workloadName` of the test file.
+
+| Workload | Verifies | Test files |
+| --- | --- | --- |
+| `CursorWorkload` | the resumable cursors of `foundationdb::cursor`, against a reference model | `test_files/cursor.toml`, `test_files/cursor_chaos.toml` |
+| `LeaderElectionWorkload` | the poll-based `LeaderElection` recipe composed with `RankedRegister` fencing, against a commit-order oracle | `test_files/leader_election.toml` |
+
+The examples of the published `foundationdb-simulation` library (`atomic`,
+`noop`, `shared`) stay in that crate: they show how to write a workload.
 
 ## Running
+
+Build once, then run any test file from the repository root (the test files
+load `./target/release/libfoundationdb_sims.so`):
+
+```bash
+cargo build --release -p foundationdb-sims
+fdbserver -r simulation -f foundationdb-sims/test_files/cursor.toml -b on --trace-format json
+```
+
+To add a workload, put it in its own module, add its name to the factory in
+`src/lib.rs`, add its test file to `test_files/` and its CI job to
+`.github/workflows/simulation.yml`.
+
+## Leader election
+
+The leader-election workload has its own seed campaign runner:
 
 ```bash
 ./scripts/run_leader_election_simulation.sh
@@ -20,11 +47,11 @@ directly:
 
 ```bash
 fdbserver -r simulation \
-  -f foundationdb-recipes-simulation/test_poll_leader_election.toml \
+  -f foundationdb-sims/test_files/leader_election.toml \
   -b on --trace-format json -L target/traces --logsize 1GiB --seed <SEED>
 ```
 
-## CI campaigns
+### CI campaigns
 
 CI runs 1 worker x 10 seeds for ordinary pull requests and pushes to `main`.
 Changes to the leader-election or RankedRegister recipes, simulation code, or
@@ -33,7 +60,7 @@ campaigns, plus pull requests labelled `leader-election-correctness`, use 4
 workers x 200 seeds. Failed runs retain their trace directory as a workflow
 artifact.
 
-## Leader-election workload
+### Leader-election workload
 
 One serializable durable key contains a monotonic revision, optional owner, and
 persisted lease duration. Revisions never decrease. Clients use heterogeneous
@@ -74,7 +101,7 @@ run might otherwise miss. Delayed-adoption metrics report successful delays in
 each of the three duration classes. Replay requires an over-lease delayed
 observation followed by a poll before that observation's adoption-based expiry.
 
-## Commit-order oracle
+### Commit-order oracle
 
 Every simulated poll, resign, observer, and stale write is co-logged in its
 transaction. Log keys begin with an incomplete versionstamp, so the final range

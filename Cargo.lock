@@ -333,12 +333,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "foundationdb-recipes-simulation"
+name = "foundationdb-sims"
 version = "0.1.0"
 dependencies = [
  "foundationdb",
  "foundationdb-simulation",
- "futures",
+ "futures-util",
 ]
 
 [[package]]

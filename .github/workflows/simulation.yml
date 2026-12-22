@@ -12,18 +12,21 @@ jobs:
   # C ABI and SIGSEGV at workload start, see #459). useCAPI=true is set in each
   # test file; a crash makes fdbserver exit non-zero and fails the job.
   simulation74:
-    name: "Simulation 7.4 / ${{ matrix.label || matrix.example }}"
+    name: "Simulation 7.4 / ${{ matrix.label }}"
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { package: foundationdb-simulation, example: atomic, test_file: test_file_74.toml }
-          - { package: foundationdb-simulation, example: cursor, test_file: test_file_74.toml }
-          - { package: foundationdb-simulation, example: cursor, test_file: test_file_74_chaos.toml, label: cursor-chaos }
-          - { package: foundationdb-simulation, example: noop, test_file: test_file.toml }
-          - { package: foundationdb-simulation, example: shared, test_file: test_file.toml }
-          - { package: foundationdb-simulation-tracing, example: tracing_demo, test_file: test_tracing_demo.toml }
+          # Examples of the foundationdb-simulation and foundationdb-simulation-tracing libraries
+          - { label: atomic, build: -p foundationdb-simulation --example atomic, test_file: foundationdb-simulation/examples/atomic/test_file_74.toml }
+          - { label: noop, build: -p foundationdb-simulation --example noop, test_file: foundationdb-simulation/examples/noop/test_file.toml }
+          - { label: shared, build: -p foundationdb-simulation --example shared, test_file: foundationdb-simulation/examples/shared/test_file.toml }
+          - { label: tracing_demo, build: -p foundationdb-simulation-tracing --example tracing_demo, test_file: foundationdb-simulation-tracing/examples/tracing_demo/test_tracing_demo.toml }
+          # Workloads of foundationdb-sims that verify the main crates (leader election
+          # runs in its own campaign, see leader-election-simulation.yml)
+          - { label: cursor, build: -p foundationdb-sims, test_file: foundationdb-sims/test_files/cursor.toml }
+          - { label: cursor-chaos, build: -p foundationdb-sims, test_file: foundationdb-sims/test_files/cursor_chaos.toml }
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -38,8 +41,8 @@ jobs:
         with:
           toolchain: "stable"
 
-      - name: Build ${{ matrix.example }} workload
-        run: cargo build -p ${{ matrix.package }} --release --example ${{ matrix.example }}
+      - name: Build ${{ matrix.label }} workload
+        run: cargo build --release ${{ matrix.build }}
 
-      - name: Test ${{ matrix.example }} workload
-        run: fdbserver -r simulation -f ${{ matrix.package }}/examples/${{ matrix.example }}/${{ matrix.test_file }} -b on --trace-format json
+      - name: Test ${{ matrix.label }} workload
+        run: fdbserver -r simulation -f ${{ matrix.test_file }} -b on --trace-format json

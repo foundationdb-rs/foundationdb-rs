@@ -11,9 +11,9 @@ mkdir -p ./target/traces
 
 # Build in release mode
 echo "Building in release mode..."
-cargo build --release -p foundationdb-recipes-simulation
+cargo build --release -p foundationdb-sims
 
-TEST="foundationdb-recipes-simulation/test_poll_leader_election.toml"
+TEST="foundationdb-sims/test_files/leader_election.toml"
 
 echo ""
 echo "=========================================="

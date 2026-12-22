@@ -1,4 +1,4 @@
-# The cursor workload under heavier cluster faults than test_file_74.toml:
+# The cursor workload under heavier cluster faults than cursor.toml:
 # shards moving under the scans, recoveries, coordinator changes, aggressive
 # reboots and a foreign write load competing with the scans.
 [[test]]
@@ -7,9 +7,9 @@ testTitle = 'CursorWorkloadChaos'
   [[test.workload]]
     testName = 'External'
     useCAPI = true
-    libraryName = 'cursor'
+    libraryName = 'foundationdb_sims'
     workloadName = 'CursorWorkload'
-    libraryPath = './target/release/examples'
+    libraryPath = './target/release'
     testDuration = 90.0
     maxRounds = 1000
     # Every client also scans and writes the table all clients share.

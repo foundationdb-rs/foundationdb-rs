@@ -9,7 +9,7 @@ members = [
     "foundationdb-profiling",
     "foundationdb-simulation",
     "foundationdb-simulation-tracing",
-    "foundationdb-recipes-simulation",
+    "foundationdb-sims",
 ]
 
 [profile.release]

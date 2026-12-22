@@ -22,7 +22,7 @@ runConsistencyCheck = false
   [[test.workload]]
     testName = 'External'
     useCAPI = true
-    libraryName = 'foundationdb_recipes_simulation'
+    libraryName = 'foundationdb_sims'
     workloadName = 'LeaderElectionWorkload'
     libraryPath = './target/release'
 

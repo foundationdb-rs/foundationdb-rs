@@ -116,7 +116,9 @@ loop, transaction lifecycle, directory/tuple layers are **hand-written**.
   (`useCAPI = true`): it needs `fdbserver` >= 7.4.6 (7.4.3/.4/.5 have an incompatible ABI).
   The workload shares C++ objects with `fdbserver` through `libfdb_c`, so the `libfdb_c` it
   loads must be the one of the `fdbserver` release running it.
-- **foundationdb-recipes-simulation** - example simulation workloads (leader election, etc.).
+- **foundationdb-sims** - the simulation workloads that verify the main crates (cursors,
+  leader election, ...), all in one cdylib that picks the workload by `workloadName`. Test
+  files in `foundationdb-sims/test_files/`. Unpublished.
 - **foundationdb-profiling** - decodes FDB client transaction profiling data; does no I/O
   and has no fdb-rs runtime dependency, the caller reads the rows with its own bindings.
 
