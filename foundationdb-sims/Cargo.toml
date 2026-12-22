@@ -1,15 +1,15 @@
 [package]
-name = "foundationdb-recipes-simulation"
+name = "foundationdb-sims"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Simulation workloads for FoundationDB recipes"
+description = "Simulation workloads that verify the foundationdb crates under FoundationDB's deterministic simulator"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 foundationdb = { path = "../foundationdb", default-features = false, features = ["recipes", "uuid"] }
 foundationdb-simulation = { path = "../foundationdb-simulation" }
-futures = "0.3"
+futures-util = "0.3.32"
 
 [lib]
 crate-type = ["cdylib"]

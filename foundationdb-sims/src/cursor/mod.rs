@@ -134,7 +134,7 @@ use foundationdb::tuple::{Bytes, Element, Subspace, Versionstamp, pack, unpack};
 use foundationdb::{BudgetKind, FdbBindingError, RangeOption, Transaction};
 use foundationdb_simulation::{
     Metric, Metrics, RustWorkload, Severity, SimDatabase, SingleRustWorkload, WorkloadContext,
-    details, register_workload,
+    details,
 };
 use futures_util::{StreamExt, TryStreamExt};
 use std::num::NonZeroUsize;
@@ -2798,5 +2798,3 @@ impl RustWorkload for CursorWorkload {
         5000.0
     }
 }
-
-register_workload!(CursorWorkload);

@@ -67,7 +67,7 @@ name = "foundationdb-profiling"
 git_release_latest = false
 
 [[package]]
-name = "foundationdb-recipes-simulation"
+name = "foundationdb-sims"
 publish = false
 git_release_enable = false
 changelog_update = false

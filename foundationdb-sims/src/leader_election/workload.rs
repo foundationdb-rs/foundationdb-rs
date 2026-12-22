@@ -28,7 +28,7 @@ use foundationdb_simulation::{
     Metric, Metrics, RustWorkload, Severity, SimDatabase, SingleRustWorkload, WorkloadContext,
     details,
 };
-use futures::TryStreamExt;
+use futures_util::TryStreamExt;
 
 use super::types::{
     DurableState, LOCAL_LEADERSHIP, LOCAL_OBSERVATION, LOCAL_UNKNOWN, LocalInput, LogEntry,

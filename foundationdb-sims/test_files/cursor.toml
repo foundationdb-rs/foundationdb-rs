@@ -6,9 +6,9 @@ testTitle = 'CursorWorkload'
   [[test.workload]]
     testName = 'External'
     useCAPI = true
-    libraryName = 'cursor'
+    libraryName = 'foundationdb_sims'
     workloadName = 'CursorWorkload'
-    libraryPath = './target/release/examples'
+    libraryPath = './target/release'
     # Simulated seconds of random rounds, and their maximum number, per client
     testDuration = 90.0
     maxRounds = 1000

@@ -97,6 +97,8 @@ jobs:
         run: cargo test -p foundationdb-tuple --all-features
       - name: Run all tests of foundationdb-simulation-tracing
         run: cargo test -p foundationdb-simulation-tracing
+      - name: Run the unit tests of foundationdb-sims
+        run: cargo test -p foundationdb-sims
 
   lint:
     name: Rustfmt / Clippy
