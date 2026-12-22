@@ -33,11 +33,19 @@ dependencies_update = true
 
 [[package]]
 name = "foundationdb-sys"
+# The baseline published on crates.io (0.12 and older) has mutually exclusive fdb-X_Y
+# features, and cargo-semver-checks builds it with all features on, so it fails to build.
+# Re-enable once a release without those features is published.
+semver_check = false
 # Keep the "Latest" GitHub release badge on the main foundationdb crate.
 git_release_latest = false
 
 [[package]]
 name = "foundationdb-gen"
+# The baseline published on crates.io (0.12 and older) has mutually exclusive fdb-X_Y
+# features, and cargo-semver-checks builds it with all features on, so it fails to build.
+# Re-enable once a release without those features is published.
+semver_check = false
 # Keep the "Latest" GitHub release badge on the main foundationdb crate.
 git_release_latest = false
 
@@ -49,9 +57,17 @@ publish_features = ["uuid", "num-bigint"]
 
 [[package]]
 name = "foundationdb"
+# The baseline published on crates.io (0.12 and older) has mutually exclusive fdb-X_Y
+# features, and cargo-semver-checks builds it with all features on, so it fails to build.
+# Re-enable once a release without those features is published.
+semver_check = false
 
 [[package]]
 name = "foundationdb-simulation"
+# The baseline published on crates.io (0.12 and older) has mutually exclusive fdb-X_Y
+# features, and cargo-semver-checks builds it with all features on, so it fails to build.
+# Re-enable once a release without those features is published.
+semver_check = false
 # Keep the "Latest" GitHub release badge on the main foundationdb crate.
 git_release_latest = false
 
@@ -74,5 +90,9 @@ changelog_update = false
 
 [[package]]
 name = "foundationdb-simulation-tracing"
+# The baseline published on crates.io (0.12 and older) has mutually exclusive fdb-X_Y
+# features, and cargo-semver-checks builds it with all features on, so it fails to build.
+# Re-enable once a release without those features is published.
+semver_check = false
 # Keep the "Latest" GitHub release badge on the main foundationdb crate.
 git_release_latest = false
