@@ -190,4 +190,4 @@ async fn run_example() -> Result<(), FdbBindingError> {
 // 2 attempt(s), 1 conflict(s), total usage: UsageSnapshot { .. }
 //   attempt 0: Retried { cause: FdbError { error_code: 1020 } }, 1 conflicting range(s)
 //   attempt 1: Committed, 0 conflicting range(s)
-*/
+ */
