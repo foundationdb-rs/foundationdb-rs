@@ -7,6 +7,7 @@
 // copied, modified, or distributed except according to those terms.
 
 use super::*;
+use crate::pack::KEY_HEADROOM;
 use std::fmt::Formatter;
 use std::hash::Hash;
 
@@ -94,10 +95,18 @@ impl Subspace {
         self.prefix.as_slice()
     }
 
+    /// A buffer holding the prefix, with room for a typical packed tuple, so
+    /// that packing a key does not grow it several times.
+    fn key_buffer(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.prefix.len() + KEY_HEADROOM);
+        out.extend_from_slice(&self.prefix);
+        out
+    }
+
     /// Returns the key encoding the specified Tuple with the prefix of this Subspace
     /// prepended.
     pub fn pack<T: TuplePack>(&self, t: &T) -> Vec<u8> {
-        let mut out = self.prefix.clone();
+        let mut out = self.key_buffer();
         pack_into(t, &mut out);
         out
     }
@@ -109,7 +118,7 @@ impl Subspace {
     /// [`Self::pack_with_versionstamp_for_key`]. Complete stamps are packed without
     /// an offset suffix.
     pub fn pack_with_versionstamp<T: TuplePack>(&self, t: &T) -> Vec<u8> {
-        let mut output = self.prefix.clone();
+        let mut output = self.key_buffer();
         let mut versionstamp_offset = self.versionstamp_offset;
         versionstamp_offset += pack_into(t, &mut output);
         match versionstamp_offset {
@@ -136,7 +145,7 @@ impl Subspace {
     /// Panics if there are multiple incomplete stamps, the encoded size does not
     /// fit in `u32`, or a legacy key's stamp offset does not fit in `u16`.
     pub fn pack_with_versionstamp_for_key<T: TuplePack>(&self, t: &T, api_version: i32) -> Vec<u8> {
-        let mut output = self.prefix.clone();
+        let mut output = self.key_buffer();
         let mut offset = self.versionstamp_offset;
         offset += pack_into(t, &mut output);
         offset.append_key_offset(&mut output, api_version);
