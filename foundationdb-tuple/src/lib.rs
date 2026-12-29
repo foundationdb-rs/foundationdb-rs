@@ -2,6 +2,7 @@
 //!
 //! The official specification can be found [here](https://github.com/apple/foundationdb/blob/master/design/tuple.md).
 
+mod custom;
 mod element;
 mod pack;
 mod subspace;
@@ -16,6 +17,7 @@ use std::result;
 #[cfg(feature = "uuid")]
 pub use uuid::Uuid;
 
+pub use custom::{Custom, CustomTuplePack, CustomTupleType, CustomTupleUnpack};
 pub use element::Element;
 pub use pack::{TuplePack, TupleUnpack, VersionstampOffset};
 pub use subspace::Subspace;

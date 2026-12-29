@@ -34,3 +34,6 @@ default = ["uuid"]
 memchr = "2.8.2"
 uuid = { version = "1.23.3", optional = true }
 num-bigint = { version = "0.5.1", optional = true }
+
+[dev-dependencies]
+proptest = { version = "1.7.0", default-features = false, features = ["std"] }
