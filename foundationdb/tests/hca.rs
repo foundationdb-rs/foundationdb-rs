@@ -6,11 +6,11 @@
 // copied, modified, or distributed except according to those terms.
 
 use foundationdb::tuple::{Subspace, hca::HighContentionAllocator};
-use foundationdb::{FdbBindingError, FdbResult};
+use foundationdb::{FdbBindingError, FdbResult, SeededRng};
 use futures::prelude::*;
 use std::collections::HashSet;
 use std::iter::FromIterator;
-use std::sync::Barrier;
+use std::sync::{Arc, Barrier};
 
 mod common;
 
@@ -112,6 +112,43 @@ async fn test_hca_independent_allocators_share_transaction() -> FdbResult<()> {
             .collect::<Vec<_>>()
     });
     check_hca_result_uniqueness(&all_ints);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_hca_same_seed_allocates_the_same_values() -> FdbResult<()> {
+    // Enough allocations to advance past the first windows (64, then 1024).
+    const N: usize = 200;
+    let subspace = Subspace::from_bytes(b"test-hca-seeded");
+    let db = common::database().await?;
+
+    let allocate_from_scratch = |seed: u64| {
+        let db = &db;
+        let subspace = subspace.clone();
+        async move {
+            let tx = db.create_trx()?;
+            tx.clear_subspace_range(&subspace);
+            tx.commit().await?;
+
+            let hca = HighContentionAllocator::with_rng(subspace, Arc::new(SeededRng::new(seed)));
+            let mut values = Vec::with_capacity(N);
+            for _ in 0..N {
+                let tx = db.create_trx()?;
+                values.push(
+                    hca.allocate(&tx)
+                        .await
+                        .expect("could not allocate with HCA"),
+                );
+                tx.commit().await?;
+            }
+            check_hca_result_uniqueness(&values);
+            FdbResult::Ok(values)
+        }
+    };
+
+    let first = allocate_from_scratch(42).await?;
+    assert_eq!(allocate_from_scratch(42).await?, first);
+    assert_ne!(allocate_from_scratch(43).await?, first);
     Ok(())
 }
 

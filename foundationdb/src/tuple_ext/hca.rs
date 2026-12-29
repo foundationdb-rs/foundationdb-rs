@@ -25,11 +25,11 @@
 //!    If the write fails because the value was already set, it repeats (2).
 
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future;
-use rand::{RngExt, rngs::SmallRng};
 
+use crate::env::{Rng, SeededRng};
 use crate::options::{ConflictRangeType, MutationType, TransactionOption};
 use crate::tuple::{PackError, Subspace};
 use crate::*;
@@ -103,20 +103,61 @@ impl TransactError for HcaError {
 }
 
 /// Represents a High Contention Allocator for a given subspace
+///
+/// The candidates it tries are drawn from an [`Rng`]. [`new`](Self::new) seeds
+/// one from entropy, which is fine in production. Under FoundationDB's
+/// deterministic simulator, use [`with_rng`](Self::with_rng) with the
+/// simulator's generator (or any seeded one) so that a run can be replayed: the
+/// same seed then yields the same allocated values.
 #[derive(Debug)]
 pub struct HighContentionAllocator {
     counters: Subspace,
     recent: Subspace,
+    rng: Arc<dyn Rng>,
 }
 
 impl HighContentionAllocator {
     /// Constructs an allocator that will use the input subspace for assigning values.
     /// The given subspace should not be used by anything other than the allocator
+    ///
+    /// Candidates come from a [`SeededRng`] seeded from entropy, so the values
+    /// allocated are not reproducible. Use [`with_rng`](Self::with_rng) when they
+    /// must be.
     pub fn new(subspace: Subspace) -> HighContentionAllocator {
+        Self::with_rng(subspace, Arc::new(SeededRng::default()))
+    }
+
+    /// Constructs an allocator like [`new`](Self::new), drawing its candidates
+    /// from `rng`.
+    ///
+    /// With a seeded generator, the same seed against the same database state
+    /// tries the same candidates in the same order, which is what makes the
+    /// allocator reproducible under simulation.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use foundationdb::tuple::{Subspace, hca::HighContentionAllocator};
+    /// # use foundationdb::env::{Environment, SeededRng};
+    /// let hca = HighContentionAllocator::with_rng(
+    ///     Subspace::from_bytes("my-hca"),
+    ///     Arc::new(SeededRng::new(42)),
+    /// );
+    ///
+    /// // Or share the generator of an environment.
+    /// let env = Environment::with_seed(42);
+    /// let hca = HighContentionAllocator::with_rng(Subspace::from_bytes("my-hca"), env.rng().clone());
+    /// ```
+    pub fn with_rng(subspace: Subspace, rng: Arc<dyn Rng>) -> HighContentionAllocator {
         HighContentionAllocator {
             counters: subspace.subspace(&0i64),
             recent: subspace.subspace(&1i64),
+            rng,
         }
+    }
+
+    /// The generator this allocator draws its candidates from.
+    pub fn rng(&self) -> &Arc<dyn Rng> {
+        &self.rng
     }
 
     /// Returns a byte string that
@@ -133,7 +174,6 @@ impl HighContentionAllocator {
             reverse: true,
             ..RangeOption::default()
         };
-        let mut rng: SmallRng = rand::make_rng();
 
         loop {
             let kvs = trx.get_range(&counters_range, 1, true).await?;
@@ -188,7 +228,7 @@ impl HighContentionAllocator {
                 // full, so this should be expected to take 2 tries.  Under high
                 // contention (and when the window advances), there is an additional
                 // subsequent risk of conflict for this transaction.
-                let candidate: i64 = rng.random_range(start..start + window);
+                let candidate: i64 = start + self.random_offset(window);
                 let recent_candidate = self.recent.subspace(&candidate);
 
                 let (latest_counter, candidate_value) = {
@@ -225,6 +265,13 @@ impl HighContentionAllocator {
                 }
             }
         }
+    }
+
+    /// A uniform offset in `[0, window)`.
+    fn random_offset(&self, window: i64) -> i64 {
+        // Every window size is a power of two, so the remainder is unbiased.
+        debug_assert!(window > 0 && (window as u64).is_power_of_two());
+        (self.rng.next_u64() % window as u64) as i64
     }
 
     fn window_size(start: i64) -> i64 {

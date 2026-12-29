@@ -11,6 +11,7 @@ use foundationdb::directory::Directory;
 
 use foundationdb::tuple::Subspace;
 use foundationdb::*;
+use std::sync::Arc;
 
 mod common;
 
@@ -43,6 +44,56 @@ async fn test_directory() {
     test_create_then_open_then_delete(&db, &directory, vec![String::from("1"), String::from("2")])
         .await
         .expect("failed to run");
+}
+
+#[tokio::test]
+async fn test_directory_same_seed_allocates_the_same_prefixes() {
+    let db = common::database().await.expect("cannot open fdb");
+    let test_root = Subspace::from("test-directory-seeded");
+
+    let prefixes_from_scratch = |seed: u64| {
+        let db = &db;
+        let test_root = test_root.clone();
+        async move {
+            let trx = db.create_trx().expect("cannot create txn");
+            trx.clear_subspace_range(&test_root);
+            trx.commit().await.expect("could not clear keys");
+
+            let directory = DirectoryLayer::new(
+                test_root.subspace(&"node"),
+                test_root.subspace(&"content"),
+                false,
+            )
+            .with_rng(Arc::new(SeededRng::new(seed)));
+
+            let trx = db.create_trx().expect("cannot create txn");
+            let mut prefixes = Vec::new();
+            for name in ["a", "b", "c"] {
+                let output = directory
+                    .create(&trx, &[name.to_string()], None, None)
+                    .await
+                    .expect("cannot create directory");
+                prefixes.push(output.bytes().expect("no prefix").to_vec());
+            }
+            // A partition allocates from the generator of the layer above it.
+            directory
+                .create(&trx, &["p".to_string()], None, Some(b"partition"))
+                .await
+                .expect("cannot create partition");
+            for name in ["x", "y"] {
+                let output = directory
+                    .create(&trx, &["p".to_string(), name.to_string()], None, None)
+                    .await
+                    .expect("cannot create directory in partition");
+                prefixes.push(output.bytes().expect("no prefix").to_vec());
+            }
+            trx.commit().await.expect("cannot commit");
+            prefixes
+        }
+    };
+
+    let first = prefixes_from_scratch(7).await;
+    assert_eq!(prefixes_from_scratch(7).await, first);
 }
 
 #[tokio::test]

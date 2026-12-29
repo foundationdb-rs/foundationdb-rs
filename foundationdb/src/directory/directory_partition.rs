@@ -57,11 +57,14 @@ impl DirectoryPartition {
         node_subspace_bytes.extend_from_slice(&prefix);
         node_subspace_bytes.extend_from_slice(DEFAULT_NODE_PREFIX);
 
+        // The partition allocates its prefixes from the generator of the layer
+        // it was opened through, so a seeded layer stays reproducible inside it.
         let new_directory_layer = DirectoryLayer::new_with_path(
             Subspace::from_bytes(node_subspace_bytes),
             Subspace::from_bytes(prefix.as_slice()),
             false,
             path,
+            parent_directory_layer.allocator.rng().clone(),
         );
 
         DirectoryPartition {

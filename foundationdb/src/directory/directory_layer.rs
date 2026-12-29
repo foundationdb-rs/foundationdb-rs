@@ -14,6 +14,7 @@ use crate::directory::directory_subspace::DirectorySubspace;
 use crate::directory::error::DirectoryError;
 use crate::directory::node::Node;
 use crate::directory::{Directory, DirectoryOutput, compare_slice, strinc};
+use crate::env::{Rng, SeededRng};
 use crate::future::FdbSlice;
 use crate::tuple::hca::HighContentionAllocator;
 use crate::tuple::{Element, Subspace, TuplePack};
@@ -84,24 +85,49 @@ impl Default for DirectoryLayer {
 }
 
 impl DirectoryLayer {
+    /// Builds a directory layer storing its metadata in `node_subspace` and
+    /// allocating directory prefixes in `content_subspace`.
+    ///
+    /// Prefixes are allocated by a [`HighContentionAllocator`] drawing from a
+    /// generator seeded from entropy, so they are not reproducible. Under
+    /// simulation, chain [`with_rng`](Self::with_rng).
     pub fn new(
         node_subspace: Subspace,
         content_subspace: Subspace,
         allow_manual_prefixes: bool,
     ) -> Self {
-        let root_node = node_subspace.subspace(&node_subspace.bytes());
-        let allocator = HighContentionAllocator::new(root_node.subspace(&DEFAULT_HCA_PREFIX));
+        Self::new_with_path(
+            node_subspace,
+            content_subspace,
+            allow_manual_prefixes,
+            &[],
+            Arc::new(SeededRng::default()),
+        )
+    }
 
-        DirectoryLayer {
-            inner: Arc::new(DirectoryLayerInner {
-                root_node,
-                node_subspace,
-                content_subspace,
-                allocator,
-                allow_manual_prefixes,
-                path: vec![],
-            }),
-        }
+    /// Returns this directory layer with its prefix allocator drawing from
+    /// `rng`.
+    ///
+    /// With a seeded generator (the simulator's, or a [`SeededRng`]), the same
+    /// seed against the same database state allocates the same prefixes, which
+    /// makes a simulation run involving
+    /// [`create_or_open`](Directory::create_or_open) replayable. Partitions
+    /// opened through this layer share the same generator.
+    ///
+    /// ```
+    /// # use foundationdb::directory::DirectoryLayer;
+    /// # use foundationdb::env::Environment;
+    /// let env = Environment::with_seed(42);
+    /// let directory = DirectoryLayer::default().with_rng(env.rng().clone());
+    /// ```
+    pub fn with_rng(self, rng: Arc<dyn Rng>) -> Self {
+        Self::new_with_path(
+            self.node_subspace.clone(),
+            self.content_subspace.clone(),
+            self.allow_manual_prefixes,
+            &self.path,
+            rng,
+        )
     }
 
     pub(crate) fn new_with_path(
@@ -109,9 +135,11 @@ impl DirectoryLayer {
         content_subspace: Subspace,
         allow_manual_prefixes: bool,
         path: &[String],
+        rng: Arc<dyn Rng>,
     ) -> Self {
         let root_node = node_subspace.subspace(&node_subspace.bytes());
-        let allocator = HighContentionAllocator::new(root_node.subspace(&DEFAULT_HCA_PREFIX));
+        let allocator =
+            HighContentionAllocator::with_rng(root_node.subspace(&DEFAULT_HCA_PREFIX), rng);
 
         DirectoryLayer {
             inner: Arc::new(DirectoryLayerInner {
