@@ -58,6 +58,10 @@ impl std::ops::AddAssign for VersionstampOffset {
     }
 }
 
+/// Bytes reserved up front when packing into a new buffer: enough for a typical
+/// tuple key, so that packing one does not grow the buffer several times.
+pub(crate) const KEY_HEADROOM: usize = 32;
+
 const PACK_ERR_MSG: &str = "pack io error on Vec, data size didn't fit in `u32`?";
 
 /// A type that can be packed
@@ -78,7 +82,7 @@ pub trait TuplePack {
     ///
     /// Panics if the encoded data size doesn't fit in `u32`.
     fn pack_to_vec(&self) -> Vec<u8> {
-        let mut vec = Vec::new();
+        let mut vec = Vec::with_capacity(KEY_HEADROOM);
         self.pack_into_vec(&mut vec);
         vec
     }
@@ -90,7 +94,7 @@ pub trait TuplePack {
     ///
     /// Panics if there is multiple versionstamp present or if the encoded data size doesn't fit in `u32`.
     fn pack_to_vec_with_versionstamp(&self) -> Vec<u8> {
-        let mut vec = Vec::new();
+        let mut vec = Vec::with_capacity(KEY_HEADROOM);
         let offset = self.pack_into_vec_with_versionstamp(&mut vec);
         if let VersionstampOffset::MultipleIncomplete = offset {
             panic!("pack_to_vec_with_versionstamp does not allow multiple versionstamps");
