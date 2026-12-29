@@ -1,7 +1,10 @@
 use core::fmt;
 use std::error;
 
-use foundationdb::{Database, FdbBindingError, RangeOption, future::FdbValue, tuple::Subspace};
+use foundationdb::{
+    Database, FdbBindingError, RangeOption,
+    tuple::{Bytes, Subspace},
+};
 use futures::StreamExt;
 use rand::{Rng, rngs::SmallRng};
 
@@ -60,6 +63,9 @@ impl MicroQueue {
 
     /// Get the last index in the queue.
     ///
+    /// Uses a snapshot read with `limit=1, reverse=true` to efficiently find
+    /// the highest index without scanning the whole queue.
+    ///
     /// # Errors
     ///
     /// * If client failed to get [`FdbValues`](foundationdb::future::FdbValues)
@@ -68,10 +74,23 @@ impl MicroQueue {
     async fn last_index(&self) -> Result<usize, FdbBindingError> {
         self.db
             .run(|trx, _maybe_committed| async move {
-                Ok(trx
-                    .get_ranges_keyvalues(self.queue.range().into(), true)
-                    .count()
-                    .await)
+                let mut stream = trx.get_ranges_keyvalues(
+                    RangeOption {
+                        limit: Some(1),
+                        reverse: true,
+                        ..RangeOption::from(&self.queue)
+                    },
+                    true,
+                );
+                if let Some(kv) = stream.next().await {
+                    let (index, _rand): (usize, Bytes<'_>) = self
+                        .queue
+                        .unpack(kv?.key())
+                        .map_err(|e| FdbBindingError::new_custom_error(Box::new(e)))?;
+                    Ok(index)
+                } else {
+                    Ok(0)
+                }
             })
             .await
     }
@@ -108,25 +127,11 @@ impl MicroQueue {
             .await
     }
 
-    /// Get the top element of the queue.
-    ///
-    /// # Errors
-    ///
-    /// * Upon failure to collect stream.
-    /// * If client failed to commit transaction.
-    async fn first_item(&self) -> Result<Option<FdbValue>, FdbBindingError> {
-        self.db
-            .run(|trx, _maybe_committed| async move {
-                trx.get_ranges_keyvalues(RangeOption::from(&self.queue).rev(), true)
-                    .next()
-                    .await
-                    .transpose()
-                    .map_err(Into::into)
-            })
-            .await
-    }
-
     /// Remove the top element from the queue.
+    ///
+    /// The read and the clear happen in the same transaction, as in the
+    /// [Queues recipe](https://apple.github.io/foundationdb/design-recipes.html#queues),
+    /// so two consumers cannot pop the same item.
     ///
     /// # Errors
     ///
@@ -136,20 +141,26 @@ impl MicroQueue {
     /// # Panics
     ///
     /// * If value is corrupted (invalid UTF-8).
-    pub async fn dequeue(&mut self) -> Result<Option<String>, FdbBindingError> {
-        match self.first_item().await? {
-            None => Ok(None),
-            Some(fdb_value) => {
-                let key = fdb_value.key();
-                let value = std::str::from_utf8(fdb_value.value()).expect("valid UTF-8");
-                self.db
-                    .run(|trx, _maybe_committed| async move {
-                        trx.clear(key);
-                        Ok(Some(value.to_owned()))
-                    })
-                    .await
-            }
-        }
+    pub async fn dequeue(&self) -> Result<Option<String>, FdbBindingError> {
+        self.db
+            .run(|trx, _maybe_committed| async move {
+                let mut stream = trx.get_ranges_keyvalues(
+                    RangeOption {
+                        limit: Some(1),
+                        ..RangeOption::from(&self.queue)
+                    },
+                    false,
+                );
+                let Some(kv) = stream.next().await.transpose()? else {
+                    return Ok(None);
+                };
+                let value = std::str::from_utf8(kv.value())
+                    .expect("valid UTF-8")
+                    .to_owned();
+                trx.clear(kv.key());
+                Ok(Some(value))
+            })
+            .await
     }
 }
 
