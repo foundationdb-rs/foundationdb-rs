@@ -1,6 +1,6 @@
 [package]
 name = "foundationdb-simulation"
-version = "0.4.0"
+version = "0.5.0"
 authors = [
     "Eloi DEMOLIS <eloi.demolis@clever-cloud.com>",
     "Pierre Zemb <contact@pierrezemb.fr>"
@@ -16,8 +16,8 @@ readme = "README.md"
 keywords = ["foundationdb", "simulation"]
 
 [dependencies]
-foundationdb = { version = "0.12.0", path = "../foundationdb", default-features = false }
-foundationdb-sys = { version = "0.12.0", path = "../foundationdb-sys" }
+foundationdb = { version = "0.13.0", path = "../foundationdb", default-features = false }
+foundationdb-sys = { version = "0.13.0", path = "../foundationdb-sys" }
 
 [build-dependencies]
 bindgen = "0.73.2"

@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-tuple-v0.12.0...foundationdb-tuple-v0.13.0) - 2026-12-30
+
+### <!-- 0 -->⚠️ BREAKING CHANGES
+
+- Fix(tuple)!: refuse tuples nested deeper than 128 levels
+
+### <!-- 1 -->🚀 Features
+
+- Feat(tuple): implement TuplePack/TupleUnpack for i8
+- Feat: derive comparison traits on public value types, readable FdbBindingError Display
+- Feat(tuple): support custom type codes (0x40-0x4f) (#633)
+
+### <!-- 3 -->⚡ Performance
+
+- Perf(tuple): reserve room for the tuple when packing a key (#631)
+
+
+
 ## [0.12.0](https://github.com/foundationdb-rs/foundationdb-rs/compare/foundationdb-tuple-v0.11.0...foundationdb-tuple-v0.12.0) - 2026-12-08
 
 ### <!-- 0 -->⚠️ BREAKING CHANGES
