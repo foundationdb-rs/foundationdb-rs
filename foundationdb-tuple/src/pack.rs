@@ -174,7 +174,7 @@ fn parse_byte(input: &[u8]) -> PackResult<(&[u8], u8)> {
     }
 }
 
-fn parse_code(input: &[u8], expected: u8) -> PackResult<&[u8]> {
+pub(crate) fn parse_code(input: &[u8], expected: u8) -> PackResult<&[u8]> {
     let (input, found) = parse_byte(input)?;
     if found == expected {
         Ok(input)
